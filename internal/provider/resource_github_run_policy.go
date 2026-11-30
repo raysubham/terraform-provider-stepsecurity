@@ -86,7 +86,6 @@ type policyConfigModel struct {
 	RequirePolicyStore             types.Bool   `tfsdk:"require_policy_store"`
 	BlockJobContainer              types.Bool   `tfsdk:"block_job_container"`
 	EnforceAgenticWorkflows        types.Bool   `tfsdk:"enforce_agentic_workflows"`
-	AgenticWorkflowsExemptJobs     types.Set    `tfsdk:"agentic_workflows_exempt_jobs"`
 	SecretsAnalyzeDefaultBranch    types.Bool   `tfsdk:"secrets_analyze_default_branch"`
 	EnforceMethod                  types.String `tfsdk:"enforce_method"`
 	PrejobAllowedRunnerLabels      types.Set    `tfsdk:"prejob_allowed_runner_labels"`
@@ -413,22 +412,6 @@ func (r *githubRunPolicyResource) Schema(_ context.Context, _ resource.SchemaReq
 						Default:             booldefault.StaticBool(false),
 						MarkdownDescription: "Sub-feature of the Harden Runner policy. When true, targeted jobs that run entirely inside a job-level `container:` are blocked, because Harden Runner cannot monitor a fully containerized job on GitHub-hosted standard runners. Steps that use containers are unaffected. Only meaningful when `enable_harden_runner_policy` is true.",
 					},
-					"agentic_workflows_exempt_jobs": schema.SetAttribute{
-						ElementType:         types.StringType,
-						Optional:            true,
-						Computed:            true,
-						MarkdownDescription: "Sub-feature of the Harden Runner policy, used with `enforce_agentic_workflows`. Extra job names, beyond the gh-aw jobs that accept no user steps (such as `conclusion`), that the Harden Runner checks skip inside gh-aw compiled `*.lock.yml` files. Exact, lowercase job names (letters, digits, `-` and `_`, starting with a letter or `_`); wildcards are not supported and at most 100 entries are accepted. Jobs with the same name in other workflows are still checked, and the job-container check still applies. Set to `[]` to clear the list; omitting the attribute leaves any existing backend value untouched.",
-						PlanModifiers: []planmodifier.Set{
-							setplanmodifier.UseStateForUnknown(),
-						},
-						Validators: []validator.Set{
-							setvalidator.SizeAtMost(100),
-							setvalidator.ValueStringsAre(stringvalidator.RegexMatches(
-								regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`),
-								"must be an exact, lowercase gh-aw job name (letters, digits, - and _, starting with a letter or _)",
-							)),
-						},
-					},
 					"enforce_agentic_workflows": schema.BoolAttribute{
 						Optional:            true,
 						Computed:            true,
@@ -621,16 +604,6 @@ func (r *githubRunPolicyResource) Create(ctx context.Context, req resource.Creat
 			return
 		}
 		createRequest.PolicyConfig.HardenRunnerTargetLabels = hardenRunnerTargetLabels
-	}
-
-	if !policyConfig.AgenticWorkflowsExemptJobs.IsNull() && !policyConfig.AgenticWorkflowsExemptJobs.IsUnknown() {
-		var agenticWorkflowsExemptJobs []string
-		diags = policyConfig.AgenticWorkflowsExemptJobs.ElementsAs(ctx, &agenticWorkflowsExemptJobs, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		createRequest.PolicyConfig.AgenticWorkflowsExemptJobs = agenticWorkflowsExemptJobs
 	}
 
 	if !policyConfig.HardenRunnerExcludedLabels.IsNull() && !policyConfig.HardenRunnerExcludedLabels.IsUnknown() {
@@ -903,18 +876,6 @@ func (r *githubRunPolicyResource) Update(ctx context.Context, req resource.Updat
 			return
 		}
 		updateRequest.PolicyConfig.HardenRunnerTargetLabels = hardenRunnerTargetLabelValues
-	}
-
-	// The PUT replaces the whole policy, so an omitted attribute must still send the
-	// current value. UseStateForUnknown puts the prior state value in the plan for that.
-	if !policyConfig.AgenticWorkflowsExemptJobs.IsNull() && !policyConfig.AgenticWorkflowsExemptJobs.IsUnknown() {
-		var agenticWorkflowsExemptJobValues []string
-		diags = policyConfig.AgenticWorkflowsExemptJobs.ElementsAs(ctx, &agenticWorkflowsExemptJobValues, false)
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		updateRequest.PolicyConfig.AgenticWorkflowsExemptJobs = agenticWorkflowsExemptJobValues
 	}
 
 	if !policyConfig.HardenRunnerExcludedLabels.IsNull() && !policyConfig.HardenRunnerExcludedLabels.IsUnknown() {
@@ -1201,20 +1162,6 @@ func (r *githubRunPolicyResource) updateModelFromAPI(ctx context.Context, model 
 		policyConfigAttrs["harden_runner_target_labels"] = types.SetNull(types.StringType)
 	}
 
-	if len(policy.PolicyConfig.AgenticWorkflowsExemptJobs) > 0 {
-		agenticWorkflowsExemptJobsList := make([]attr.Value, len(policy.PolicyConfig.AgenticWorkflowsExemptJobs))
-		for i, job := range policy.PolicyConfig.AgenticWorkflowsExemptJobs {
-			agenticWorkflowsExemptJobsList[i] = types.StringValue(job)
-		}
-		setValue, setDiags := types.SetValue(types.StringType, agenticWorkflowsExemptJobsList)
-		diags.Append(setDiags...)
-		policyConfigAttrs["agentic_workflows_exempt_jobs"] = setValue
-	} else if preservedValue, ok := preservePreviousEmptySet(existingPolicyConfig.AgenticWorkflowsExemptJobs); hasExistingPolicyConfig && ok {
-		policyConfigAttrs["agentic_workflows_exempt_jobs"] = preservedValue
-	} else {
-		policyConfigAttrs["agentic_workflows_exempt_jobs"] = types.SetNull(types.StringType)
-	}
-
 	if len(policy.PolicyConfig.HardenRunnerExcludedLabels) > 0 {
 		hardenRunnerExcludedLabelsList := make([]attr.Value, len(policy.PolicyConfig.HardenRunnerExcludedLabels))
 		for i, label := range policy.PolicyConfig.HardenRunnerExcludedLabels {
@@ -1383,7 +1330,6 @@ func (r *githubRunPolicyResource) updateModelFromAPI(ctx context.Context, model 
 		"require_policy_store":              types.BoolType,
 		"block_job_container":               types.BoolType,
 		"enforce_agentic_workflows":         types.BoolType,
-		"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 		"secrets_analyze_default_branch":    types.BoolType,
 		"enforce_method":                    types.StringType,
 		"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},

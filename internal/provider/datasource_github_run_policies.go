@@ -209,11 +209,6 @@ func (d *githubRunPoliciesDataSource) Schema(_ context.Context, _ datasource.Sch
 									Computed:            true,
 									MarkdownDescription: "When true, targeted jobs that run entirely inside a job-level `container:` are blocked (Harden Runner cannot monitor a fully containerized job on GitHub-hosted standard runners).",
 								},
-								"agentic_workflows_exempt_jobs": schema.SetAttribute{
-									ElementType:         types.StringType,
-									Computed:            true,
-									MarkdownDescription: "Extra gh-aw job names the Harden Runner checks skip inside gh-aw compiled `*.lock.yml` files, beyond the gh-aw jobs that accept no user steps.",
-								},
 								"enforce_agentic_workflows": schema.BoolAttribute{
 									Computed:            true,
 									MarkdownDescription: "When true, the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files with gh-aw's job layout accepted; when false, it does not check them.",
@@ -379,17 +374,6 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			policyConfigAttrs["harden_runner_target_labels"] = types.SetNull(types.StringType)
 		}
 
-		if len(policy.PolicyConfig.AgenticWorkflowsExemptJobs) > 0 {
-			agenticWorkflowsExemptJobsList := make([]attr.Value, len(policy.PolicyConfig.AgenticWorkflowsExemptJobs))
-			for i, job := range policy.PolicyConfig.AgenticWorkflowsExemptJobs {
-				agenticWorkflowsExemptJobsList[i] = types.StringValue(job)
-			}
-			setValue, _ := types.SetValue(types.StringType, agenticWorkflowsExemptJobsList)
-			policyConfigAttrs["agentic_workflows_exempt_jobs"] = setValue
-		} else {
-			policyConfigAttrs["agentic_workflows_exempt_jobs"] = types.SetNull(types.StringType)
-		}
-
 		if len(policy.PolicyConfig.HardenRunnerExcludedLabels) > 0 {
 			hardenRunnerExcludedLabelsList := make([]attr.Value, len(policy.PolicyConfig.HardenRunnerExcludedLabels))
 			for i, label := range policy.PolicyConfig.HardenRunnerExcludedLabels {
@@ -494,7 +478,6 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
 			"enforce_agentic_workflows":         types.BoolType,
-			"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
@@ -577,7 +560,6 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
 			"enforce_agentic_workflows":         types.BoolType,
-			"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},

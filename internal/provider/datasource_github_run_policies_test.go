@@ -84,7 +84,6 @@ func TestGithubRunPoliciesDataSource_ReadMappingWithPinnedActions(t *testing.T) 
 		"require_policy_store":              types.BoolValue(policy.PolicyConfig.RequirePolicyStore),
 		"block_job_container":               types.BoolValue(policy.PolicyConfig.BlockJobContainer),
 		"enforce_agentic_workflows":         types.BoolValue(policy.PolicyConfig.EnforceAgenticWorkflows),
-		"agentic_workflows_exempt_jobs":     types.SetNull(types.StringType),
 		"secrets_analyze_default_branch":    types.BoolValue(policy.PolicyConfig.SecretsAnalyzeDefaultBranch),
 		"enforce_method":                    types.StringValue(policy.PolicyConfig.EnforceMethod),
 		"prejob_allowed_runner_labels":      types.SetNull(types.StringType),
@@ -125,7 +124,6 @@ func TestGithubRunPoliciesDataSource_ReadMappingWithPinnedActions(t *testing.T) 
 		"require_policy_store":              types.BoolType,
 		"block_job_container":               types.BoolType,
 		"enforce_agentic_workflows":         types.BoolType,
-		"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 		"secrets_analyze_default_branch":    types.BoolType,
 		"enforce_method":                    types.StringType,
 		"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
@@ -368,7 +366,6 @@ type githubRunPolicyDataSourcePolicyConfigModel struct {
 	RequirePolicyStore             types.Bool   `tfsdk:"require_policy_store"`
 	BlockJobContainer              types.Bool   `tfsdk:"block_job_container"`
 	EnforceAgenticWorkflows        types.Bool   `tfsdk:"enforce_agentic_workflows"`
-	AgenticWorkflowsExemptJobs     types.Set    `tfsdk:"agentic_workflows_exempt_jobs"`
 	SecretsAnalyzeDefaultBranch    types.Bool   `tfsdk:"secrets_analyze_default_branch"`
 	EnforceMethod                  types.String `tfsdk:"enforce_method"`
 	PrejobAllowedRunnerLabels      types.Set    `tfsdk:"prejob_allowed_runner_labels"`
@@ -438,7 +435,6 @@ func testRunPolicyDataSourceAttrTypes() map[string]attr.Type {
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
 			"enforce_agentic_workflows":         types.BoolType,
-			"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
