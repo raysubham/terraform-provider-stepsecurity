@@ -756,6 +756,11 @@ func testRunPolicyConfigObjectValue(policyConfig policyConfigModel) types.Object
 		pinnedActionsExemptions = types.SetNull(types.StringType)
 	}
 
+	agenticWorkflowsExemptJobs := policyConfig.AgenticWorkflowsExemptJobs
+	if reflect.DeepEqual(agenticWorkflowsExemptJobs, types.Set{}) {
+		agenticWorkflowsExemptJobs = types.SetNull(types.StringType)
+	}
+
 	hardenRunnerExcludedLabels := policyConfig.HardenRunnerExcludedLabels
 	if reflect.DeepEqual(hardenRunnerExcludedLabels, types.Set{}) {
 		hardenRunnerExcludedLabels = types.SetNull(types.StringType)
@@ -811,7 +816,8 @@ func testRunPolicyConfigObjectValue(policyConfig policyConfigModel) types.Object
 		"allowed_runner_constraints":        types.MapType{ElemType: types.SetType{ElemType: types.StringType}},
 		"require_policy_store":              types.BoolType,
 		"block_job_container":               types.BoolType,
-		"allow_agentic_workflows":           types.BoolType,
+		"enforce_agentic_workflows":         types.BoolType,
+		"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 		"secrets_analyze_default_branch":    types.BoolType,
 		"enforce_method":                    types.StringType,
 		"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
@@ -842,7 +848,8 @@ func testRunPolicyConfigObjectValue(policyConfig policyConfigModel) types.Object
 		"allowed_runner_constraints":        allowedRunnerConstraints,
 		"require_policy_store":              policyConfig.RequirePolicyStore,
 		"block_job_container":               policyConfig.BlockJobContainer,
-		"allow_agentic_workflows":           policyConfig.AllowAgenticWorkflows,
+		"enforce_agentic_workflows":         policyConfig.EnforceAgenticWorkflows,
+		"agentic_workflows_exempt_jobs":     agenticWorkflowsExemptJobs,
 		"secrets_analyze_default_branch":    policyConfig.SecretsAnalyzeDefaultBranch,
 		"enforce_method":                    policyConfig.EnforceMethod,
 		"prejob_allowed_runner_labels":      prejobAllowedRunnerLabels,

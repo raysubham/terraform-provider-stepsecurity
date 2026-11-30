@@ -484,20 +484,23 @@ resource "stepsecurity_github_run_policy" "harden_runner_policy_checks" {
 
 # Harden Runner Policy Example (GitHub Agentic Workflows) - gh-aw compiles each
 # agentic workflow into a .lock.yml file and controls the step order of its jobs.
-# allow_agentic_workflows accepts that layout: Harden Runner may come after gh-aw's
-# own setup steps, and gh-aw jobs that accept no user steps (such as conclusion)
-# are skipped and listed in the evaluation. Other workflows are unaffected.
+# By default the policy does not check those files. enforce_agentic_workflows checks
+# them with gh-aw's layout accepted: Harden Runner may come after gh-aw's own setup
+# steps, and gh-aw jobs that accept no user steps (such as conclusion) are skipped.
+# agentic_workflows_exempt_jobs skips further gh-aw jobs by exact name, here a custom
+# job that cannot run Harden Runner. Other workflows are checked the same either way.
 resource "stepsecurity_github_run_policy" "harden_runner_policy_agentic_workflows" {
   owner     = "my-org"
   name      = "Harden Runner Policy - Agentic Workflows"
   all_repos = true
 
   policy_config = {
-    owner                       = "my-org"
-    name                        = "Harden Runner Policy - Agentic Workflows"
-    enable_harden_runner_policy = true
-    harden_runner_target_labels = []
-    allow_agentic_workflows     = true
+    owner                         = "my-org"
+    name                          = "Harden Runner Policy - Agentic Workflows"
+    enable_harden_runner_policy   = true
+    harden_runner_target_labels   = []
+    enforce_agentic_workflows     = true
+    agentic_workflows_exempt_jobs = ["publish-report"]
   }
 }
 
@@ -562,7 +565,7 @@ Required:
 Optional:
 
 - `actions_to_exempt_while_pinning` (Set of String) Set of actions exempt from pinning requirements. Supports exact match (e.g., `actions/checkout@v4`), name-only match (e.g., `actions/checkout`), and owner wildcard (e.g., `my-org/*`). The global wildcard `*/*` is **rejected** by the API here: it would exempt every action from pinning, leaving `require_pinned_actions` enabled but enforcing nothing. To allow any action while still requiring pins, put `*/*` in `allowed_actions` instead.
-- `allow_agentic_workflows` (Boolean) Sub-feature of the Harden Runner policy. When true, the policy accepts the job layout that GitHub Agentic Workflows (gh-aw) compiles into `*.lock.yml` files: Harden Runner may come after gh-aw's own lead-in steps (run steps, the gh-aw setup action, `actions/github-script`, `actions/download-artifact`), and gh-aw jobs that accept no user steps, such as `conclusion`, are skipped and listed in the evaluation. A custom Harden Runner action must still be the first step. When false (default), gh-aw workflows follow the same first-step rule as every other workflow. Only meaningful when `enable_harden_runner_policy` is true.
+- `agentic_workflows_exempt_jobs` (Set of String) Sub-feature of the Harden Runner policy, used with `enforce_agentic_workflows`. Extra job names, beyond the gh-aw jobs that accept no user steps (such as `conclusion`), that the Harden Runner checks skip inside gh-aw compiled `*.lock.yml` files. Exact, lowercase job names (letters, digits, `-` and `_`, starting with a letter or `_`); wildcards are not supported and at most 100 entries are accepted. Jobs with the same name in other workflows are still checked, and the job-container check still applies. Set to `[]` to clear the list; omitting the attribute leaves any existing backend value untouched.
 - `allowed_actions` (Map of String) Map of allowed actions and their permissions (e.g., `"actions/checkout" = "allow"`). Keys support exact match (`actions/checkout@v4`), name-only match (`actions/checkout`, any ref), owner wildcard (`my-org/*`), and global wildcard (`*/*`, every action). Use `*/*` to allow all actions while still enforcing `require_pinned_actions`.
 - `allowed_runner_constraints` (Map of Set of String) Structured runs-on.com constraints permitted when `runs_on_mode` is `allowed`, keyed by dimension (e.g. `family`, `cpu`, `image`). Each key maps to the set of allowed values for that dimension: a `runs-on` token of the form `key=value` is allowed when the key is unconfigured, or when its value is in the set. Keys are lowercased server-side (use lowercase keys to avoid plan drift) and each key must have at least one value. Expression values are matched by their exact text (whitespace-insensitive), so the `runs-on` routing key itself can be pinned to the conventional expression.
 - `allowed_runner_labels` (Set of String) Set of plain runner labels permitted when `runs_on_mode` is `allowed` (e.g. `ubuntu-latest`). A job is allowed when its `runs-on` label matches an entry verbatim. Ignored in `disallowed` mode.
@@ -575,6 +578,7 @@ Optional:
 - `enable_runs_on_policy` (Boolean) Whether to enable the runs-on policy.
 - `enable_secrets_policy` (Boolean) Whether to enable the secrets policy.
 - `enable_standard_runner_labels` (Boolean) When true, the GitHub-hosted standard runner label set (ubuntu-latest, windows-latest, macos-*, arm variants, ...; kept up to date automatically) is added to `disallowed_runner_labels` (runs-on policy) and `harden_runner_target_labels` (Harden Runner policy) at evaluation time.
+- `enforce_agentic_workflows` (Boolean) Sub-feature of the Harden Runner policy. Whether the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files. When false (default), those files are not checked and the evaluation lists them as not checked. When true, they are checked with gh-aw's job layout accepted: Harden Runner may come after gh-aw's own lead-in steps (run steps, the gh-aw setup action, `actions/github-script`, `actions/download-artifact`), gh-aw jobs that accept no user steps, such as `conclusion`, are skipped, and a custom Harden Runner action must still be the first step. Other workflows are checked the same either way. Only meaningful when `enable_harden_runner_policy` is true.
 - `enforce_method` (String) How a blocked run is stopped. `api` (the default; an empty string is treated the same) cancels via the GitHub API. `prejob` defers cancellation to the StepSecurity prejob hook on the runner for eligible runs; standard GitHub-hosted runners always fall back to API cancellation.
 - `exempted_users` (Set of String) Set of exempted users (can be bots/usernames) for the secrets exfiltration policy. These users will not be subject to the secrets policy checks.
 - `harden_runner_custom_actions` (Set of String) Set of custom actions accepted as Harden Runner equivalents (in addition to `step-security/harden-runner`).

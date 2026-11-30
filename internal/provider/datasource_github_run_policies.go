@@ -209,9 +209,14 @@ func (d *githubRunPoliciesDataSource) Schema(_ context.Context, _ datasource.Sch
 									Computed:            true,
 									MarkdownDescription: "When true, targeted jobs that run entirely inside a job-level `container:` are blocked (Harden Runner cannot monitor a fully containerized job on GitHub-hosted standard runners).",
 								},
-								"allow_agentic_workflows": schema.BoolAttribute{
+								"agentic_workflows_exempt_jobs": schema.SetAttribute{
+									ElementType:         types.StringType,
 									Computed:            true,
-									MarkdownDescription: "When true, GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files may place Harden Runner after gh-aw's own lead-in steps, and gh-aw jobs that accept no user steps are skipped.",
+									MarkdownDescription: "Extra gh-aw job names the Harden Runner checks skip inside gh-aw compiled `*.lock.yml` files, beyond the gh-aw jobs that accept no user steps.",
+								},
+								"enforce_agentic_workflows": schema.BoolAttribute{
+									Computed:            true,
+									MarkdownDescription: "When true, the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files with gh-aw's job layout accepted; when false, it does not check them.",
 								},
 								"secrets_analyze_default_branch": schema.BoolAttribute{
 									Computed:            true,
@@ -332,7 +337,7 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"runs_on_mode":                      types.StringValue(policy.PolicyConfig.RunsOnMode),
 			"require_policy_store":              types.BoolValue(policy.PolicyConfig.RequirePolicyStore),
 			"block_job_container":               types.BoolValue(policy.PolicyConfig.BlockJobContainer),
-			"allow_agentic_workflows":           types.BoolValue(policy.PolicyConfig.AllowAgenticWorkflows),
+			"enforce_agentic_workflows":         types.BoolValue(policy.PolicyConfig.EnforceAgenticWorkflows),
 			"secrets_analyze_default_branch":    types.BoolValue(policy.PolicyConfig.SecretsAnalyzeDefaultBranch),
 			"enforce_method":                    types.StringValue(policy.PolicyConfig.EnforceMethod),
 		}
@@ -372,6 +377,17 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			policyConfigAttrs["harden_runner_target_labels"] = setValue
 		} else {
 			policyConfigAttrs["harden_runner_target_labels"] = types.SetNull(types.StringType)
+		}
+
+		if len(policy.PolicyConfig.AgenticWorkflowsExemptJobs) > 0 {
+			agenticWorkflowsExemptJobsList := make([]attr.Value, len(policy.PolicyConfig.AgenticWorkflowsExemptJobs))
+			for i, job := range policy.PolicyConfig.AgenticWorkflowsExemptJobs {
+				agenticWorkflowsExemptJobsList[i] = types.StringValue(job)
+			}
+			setValue, _ := types.SetValue(types.StringType, agenticWorkflowsExemptJobsList)
+			policyConfigAttrs["agentic_workflows_exempt_jobs"] = setValue
+		} else {
+			policyConfigAttrs["agentic_workflows_exempt_jobs"] = types.SetNull(types.StringType)
 		}
 
 		if len(policy.PolicyConfig.HardenRunnerExcludedLabels) > 0 {
@@ -477,7 +493,8 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"allowed_runner_constraints":        types.MapType{ElemType: types.SetType{ElemType: types.StringType}},
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
-			"allow_agentic_workflows":           types.BoolType,
+			"enforce_agentic_workflows":         types.BoolType,
+			"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
@@ -559,7 +576,8 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"allowed_runner_constraints":        types.MapType{ElemType: types.SetType{ElemType: types.StringType}},
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
-			"allow_agentic_workflows":           types.BoolType,
+			"enforce_agentic_workflows":         types.BoolType,
+			"agentic_workflows_exempt_jobs":     types.SetType{ElemType: types.StringType},
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},

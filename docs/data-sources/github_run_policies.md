@@ -200,7 +200,7 @@ Read-Only:
 Read-Only:
 
 - `actions_to_exempt_while_pinning` (Set of String) Set of actions exempt from pinning requirements.
-- `allow_agentic_workflows` (Boolean) When true, GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files may place Harden Runner after gh-aw's own lead-in steps, and gh-aw jobs that accept no user steps are skipped.
+- `agentic_workflows_exempt_jobs` (Set of String) Extra gh-aw job names the Harden Runner checks skip inside gh-aw compiled `*.lock.yml` files, beyond the gh-aw jobs that accept no user steps.
 - `allowed_actions` (Map of String) Map of allowed actions and their permissions. Keys may be an exact ref (`actions/checkout@v4`), a name-only match (`actions/checkout`), an owner wildcard (`my-org/*`), or the global wildcard (`*/*`).
 - `allowed_runner_constraints` (Map of Set of String) Structured runs-on.com constraints permitted when `runs_on_mode` is `allowed`, keyed by dimension (e.g. `family`, `cpu`, `image`); each key maps to the set of allowed values. Expression values match by exact text, which also lets the `runs-on` routing key be pinned.
 - `allowed_runner_labels` (Set of String) Set of plain runner labels permitted when `runs_on_mode` is `allowed`.
@@ -213,6 +213,7 @@ Read-Only:
 - `enable_runs_on_policy` (Boolean) Whether the runs-on policy is enabled.
 - `enable_secrets_policy` (Boolean) Whether the secrets policy is enabled.
 - `enable_standard_runner_labels` (Boolean) Whether the GitHub-hosted standard runner label set is added to the policy labels at evaluation time.
+- `enforce_agentic_workflows` (Boolean) When true, the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files with gh-aw's job layout accepted; when false, it does not check them.
 - `enforce_method` (String) How a blocked run is stopped: `api` (default; empty string treated the same) cancels via the GitHub API, `prejob` defers cancellation to the StepSecurity prejob hook for eligible runs.
 - `harden_runner_custom_actions` (Set of String) Set of custom actions accepted as Harden Runner equivalents (in addition to `step-security/harden-runner`).
 - `harden_runner_excluded_labels` (Set of String) Set of runner labels excluded from Harden Runner enforcement, regardless of `harden_runner_target_labels`. Entries support a `*` wildcard and match case-insensitively. Null when no labels are excluded.
