@@ -3,12 +3,12 @@
 page_title: "stepsecurity_developer_mdm_package_config_policy Resource - stepsecurity"
 subcategory: ""
 description: |-
-  Manages a Developer MDM package manager configuration policy in StepSecurity. The policy governs a managed device's package manager configuration (npm's user-level .npmrc, pip/uv configuration for PyPI, or the Go module proxy); StepSecurity compiles and enforces it on assigned devices. The StepSecurity registry URL and the tenant's registry auth key are injected by StepSecurity at compile time and are never part of this resource. Whenever the policy selects the StepSecurity registry -- which is the default, and is required today for pypi and go -- creating or updating it fails with a 409 while the tenant's StepSecurity secure registry is not onboarded. A settings-only npm policy (registry_type = "none") does not need the secure registry.
+  Manages a Developer MDM package manager configuration policy in StepSecurity. The policy governs a managed device's package manager configuration (npm's user-level .npmrc, pip/uv configuration for PyPI, the Go module proxy, or Maven's user-level ~/.m2/settings.xml for java); StepSecurity compiles and enforces it on assigned devices. The StepSecurity registry URL and the tenant's registry auth key are injected by StepSecurity at compile time and are never part of this resource. Whenever the policy selects the StepSecurity registry -- which is the default, and is required today for pypi, go, and java -- creating or updating it fails with a 409 while the tenant's StepSecurity secure registry is not onboarded. A settings-only npm policy (registry_type = "none") does not need the secure registry.
 ---
 
 # stepsecurity_developer_mdm_package_config_policy (Resource)
 
-Manages a Developer MDM package manager configuration policy in StepSecurity. The policy governs a managed device's package manager configuration (npm's user-level `.npmrc`, pip/uv configuration for PyPI, or the Go module proxy); StepSecurity compiles and enforces it on assigned devices. The StepSecurity registry URL and the tenant's registry auth key are injected by StepSecurity at compile time and are never part of this resource. Whenever the policy selects the StepSecurity registry -- which is the default, and is required today for `pypi` and `go` -- creating or updating it fails with a 409 while the tenant's StepSecurity secure registry is not onboarded. A settings-only npm policy (`registry_type = "none"`) does not need the secure registry.
+Manages a Developer MDM package manager configuration policy in StepSecurity. The policy governs a managed device's package manager configuration (npm's user-level `.npmrc`, pip/uv configuration for PyPI, the Go module proxy, or Maven's user-level `~/.m2/settings.xml` for `java`); StepSecurity compiles and enforces it on assigned devices. The StepSecurity registry URL and the tenant's registry auth key are injected by StepSecurity at compile time and are never part of this resource. Whenever the policy selects the StepSecurity registry -- which is the default, and is required today for `pypi`, `go`, and `java` -- creating or updating it fails with a 409 while the tenant's StepSecurity secure registry is not onboarded. A settings-only npm policy (`registry_type = "none"`) does not need the secure registry.
 
 ## Example Usage
 
@@ -83,6 +83,16 @@ resource "stepsecurity_developer_mdm_package_config_policy" "go" {
   target      = "go"
 }
 
+# Java. Maven is the only build tool this policy configures, so clients defaults to
+# ["maven"] and the target is the only thing to set. Writing clients = ["maven"] explicitly
+# describes the same policy and plans identically -- that is the shape Terraform generates
+# from the console's import block.
+resource "stepsecurity_developer_mdm_package_config_policy" "java" {
+  name        = "Java packages"
+  description = "Route Maven Central requests through the StepSecurity secure registry"
+  target      = "java"
+}
+
 # A policy on its own enforces nothing; it has to be bundled into a profile and assigned.
 # This profile uses enforcement = "dmg" so the agent writes the managed config itself. "mdm"
 # is also valid for this category, with the package script deployed through the console and
@@ -99,6 +109,7 @@ resource "stepsecurity_developer_mdm_profile" "packages" {
     stepsecurity_developer_mdm_package_config_policy.npm_combined.policy_id,
     stepsecurity_developer_mdm_package_config_policy.pypi.policy_id,
     stepsecurity_developer_mdm_package_config_policy.go.policy_id,
+    stepsecurity_developer_mdm_package_config_policy.java.policy_id,
   ]
 
   assignment = {
@@ -116,11 +127,11 @@ resource "stepsecurity_developer_mdm_profile" "packages" {
 
 ### Optional
 
-- `clients` (Set of String) PyPI only, and required for it: which Python clients the policy configures. Valid members are `pip` and `uv`. Order is irrelevant.
+- `clients` (Set of String) Which package clients the policy configures. `pypi` takes `pip` and `uv` and requires at least one. `java` takes only `maven`, and defaults to `["maven"]` when omitted, because Maven is the one build tool a Java policy configures and the API stores that singleton either way. `npm` and `go` take no clients. Order is irrelevant.
 - `description` (String) Optional human-readable description.
-- `registry_type` (String) Which registry the managed package config points at. Defaults to `stepsecurity` (the tenant's StepSecurity secure registry) for every target, including when npm `settings` are present -- adding settings to an existing policy keeps the StepSecurity registry and produces a combined configuration. The only other value is `none`, which is npm only and selects a settings-only policy: no provider-managed StepSecurity registry, so `settings` must carry its own `registry` or `@scope:registry` entry. `none` is a provider-side selector and is never sent to the API. `pypi` and `go` require `stepsecurity` today.
+- `registry_type` (String) Which registry the managed package config points at. Defaults to `stepsecurity` (the tenant's StepSecurity secure registry) for every target, including when npm `settings` are present -- adding settings to an existing policy keeps the StepSecurity registry and produces a combined configuration. The only other value is `none`, which is npm only and selects a settings-only policy: no provider-managed StepSecurity registry, so `settings` must carry its own `registry` or `@scope:registry` entry. `none` is a provider-side selector and is never sent to the API. `pypi`, `go`, and `java` require `stepsecurity` today.
 - `settings` (Map of String) npm only. Additional `.npmrc` keys written to the managed device, for example `fetch-retries` or a third-party `@scope:registry`. Values are always strings, including numeric- and boolean-looking ones. Registry URLs must already be in the API's canonical form (https, no embedded credentials, no query or fragment, lowercase host, a percent-encoded path, exactly one trailing slash) and keys and values must have no leading or trailing spaces or tabs, because the API rewrites non-canonical input and Terraform would then report an inconsistent result after apply. Authenticate with an environment reference such as `$${EXAMPLE_NPM_TOKEN}`, which is written literally into `.npmrc` for the device to resolve; never place a real credential here. Omit the attribute to remove all settings; an empty map is rejected.
-- `target` (String) Package ecosystem this policy governs: `npm` (default), `pypi`, or `go`. The API rejects changing a policy's target in place, so a change here replaces the policy.
+- `target` (String) Package ecosystem this policy governs: `npm` (default), `pypi`, `go`, or `java`. `java` configures Maven, which is its only build tool, and requires Maven registry access to be enabled for the tenant -- a secure registry key on its own is not enough, and the API rejects the policy until that access is enabled. The API rejects changing a policy's target in place, so a change here replaces the policy.
 
 ### Read-Only
 

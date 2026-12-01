@@ -26,6 +26,9 @@ const (
 	DeveloperMDMTargetPyPI = "pypi"
 	// DeveloperMDMTargetGo is the package_config target for the Go ecosystem.
 	DeveloperMDMTargetGo = "go"
+	// DeveloperMDMTargetJava is the package_config target for the Java ecosystem. Maven is
+	// its only build tool.
+	DeveloperMDMTargetJava = "java"
 	// DeveloperMDMSpecVersionPackageConfig is the only supported package_config spec version.
 	DeveloperMDMSpecVersionPackageConfig = 1
 	// DeveloperMDMRegistryTypeStepSecurity selects the tenant's StepSecurity secure registry.
@@ -37,6 +40,11 @@ const (
 	// PyPI client identifiers accepted in a package_config spec's clients list.
 	DeveloperMDMPyPIClientPip = "pip"
 	DeveloperMDMPyPIClientUv  = "uv"
+
+	// DeveloperMDMJavaClientMaven is the only client a java package_config policy
+	// configures. The API stores and returns this singleton whether or not the request
+	// carried it.
+	DeveloperMDMJavaClientMaven = "maven"
 )
 
 // Enforcement channels for a Developer MDM profile. dmg means the StepSecurity agent writes
@@ -105,7 +113,8 @@ type DeveloperMDMPackageConfigSpec struct {
 	Registry *DeveloperMDMRegistryRef `json:"registry,omitempty"`
 	// Settings holds npm .npmrc keys. npm only.
 	Settings map[string]string `json:"settings,omitempty"`
-	// Clients lists the PyPI clients to configure. PyPI only.
+	// Clients lists the package clients to configure: pip and/or uv for PyPI, maven for
+	// Java. Not used by npm or Go.
 	Clients []string `json:"clients,omitempty"`
 }
 

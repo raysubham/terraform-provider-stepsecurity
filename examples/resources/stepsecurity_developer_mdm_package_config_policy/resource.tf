@@ -68,6 +68,16 @@ resource "stepsecurity_developer_mdm_package_config_policy" "go" {
   target      = "go"
 }
 
+# Java. Maven is the only build tool this policy configures, so clients defaults to
+# ["maven"] and the target is the only thing to set. Writing clients = ["maven"] explicitly
+# describes the same policy and plans identically -- that is the shape Terraform generates
+# from the console's import block.
+resource "stepsecurity_developer_mdm_package_config_policy" "java" {
+  name        = "Java packages"
+  description = "Route Maven Central requests through the StepSecurity secure registry"
+  target      = "java"
+}
+
 # A policy on its own enforces nothing; it has to be bundled into a profile and assigned.
 # This profile uses enforcement = "dmg" so the agent writes the managed config itself. "mdm"
 # is also valid for this category, with the package script deployed through the console and
@@ -84,6 +94,7 @@ resource "stepsecurity_developer_mdm_profile" "packages" {
     stepsecurity_developer_mdm_package_config_policy.npm_combined.policy_id,
     stepsecurity_developer_mdm_package_config_policy.pypi.policy_id,
     stepsecurity_developer_mdm_package_config_policy.go.policy_id,
+    stepsecurity_developer_mdm_package_config_policy.java.policy_id,
   ]
 
   assignment = {

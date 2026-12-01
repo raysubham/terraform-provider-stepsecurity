@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -38,6 +39,13 @@ const (
 	developerMDMMaxNPMSettingKeyBytes   = 512
 	developerMDMMaxNPMSettingValueBytes = 4096
 )
+
+// developerMDMPackageConfigClients lists the clients each package_config target configures.
+// A target absent from it takes no clients at all.
+var developerMDMPackageConfigClients = map[string][]string{
+	stepsecurityapi.DeveloperMDMTargetPyPI: {stepsecurityapi.DeveloperMDMPyPIClientPip, stepsecurityapi.DeveloperMDMPyPIClientUv},
+	stepsecurityapi.DeveloperMDMTargetJava: {stepsecurityapi.DeveloperMDMJavaClientMaven},
+}
 
 // NewDeveloperMDMPackageConfigPolicyResource is a helper function to simplify the provider implementation.
 func NewDeveloperMDMPackageConfigPolicyResource() resource.Resource {
@@ -80,10 +88,11 @@ func (r *developerMDMPackageConfigPolicyResource) Schema(_ context.Context, _ re
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a Developer MDM package manager configuration policy in StepSecurity. " +
 			"The policy governs a managed device's package manager configuration (npm's user-level `.npmrc`, " +
-			"pip/uv configuration for PyPI, or the Go module proxy); StepSecurity compiles and enforces it on " +
+			"pip/uv configuration for PyPI, the Go module proxy, or Maven's user-level `~/.m2/settings.xml` for " +
+			"`java`); StepSecurity compiles and enforces it on " +
 			"assigned devices. The StepSecurity registry URL and the tenant's registry auth key are injected by " +
 			"StepSecurity at compile time and are never part of this resource. Whenever the policy selects the " +
-			"StepSecurity registry -- which is the default, and is required today for `pypi` and `go` -- creating " +
+			"StepSecurity registry -- which is the default, and is required today for `pypi`, `go`, and `java` -- creating " +
 			"or updating it fails with a 409 while the tenant's StepSecurity secure registry is not onboarded. " +
 			"A settings-only npm policy (`registry_type = \"none\"`) does not need the secure registry.",
 		Attributes: map[string]schema.Attribute{
@@ -116,13 +125,17 @@ func (r *developerMDMPackageConfigPolicyResource) Schema(_ context.Context, _ re
 				Optional: true,
 				Computed: true,
 				Default:  stringdefault.StaticString(stepsecurityapi.DeveloperMDMTargetNPM),
-				MarkdownDescription: "Package ecosystem this policy governs: `npm` (default), `pypi`, or `go`. " +
+				MarkdownDescription: "Package ecosystem this policy governs: `npm` (default), `pypi`, `go`, or " +
+					"`java`. `java` configures Maven, which is its only build tool, and requires Maven " +
+					"registry access to be enabled for the tenant -- a secure registry key on its own is " +
+					"not enough, and the API rejects the policy until that access is enabled. " +
 					"The API rejects changing a policy's target in place, so a change here replaces the policy.",
 				Validators: []validator.String{
 					stringvalidator.OneOf(
 						stepsecurityapi.DeveloperMDMTargetNPM,
 						stepsecurityapi.DeveloperMDMTargetPyPI,
 						stepsecurityapi.DeveloperMDMTargetGo,
+						stepsecurityapi.DeveloperMDMTargetJava,
 					),
 				},
 				PlanModifiers: []planmodifier.String{
@@ -139,7 +152,7 @@ func (r *developerMDMPackageConfigPolicyResource) Schema(_ context.Context, _ re
 					"registry and produces a combined configuration. The only other value is `none`, which is npm " +
 					"only and selects a settings-only policy: no provider-managed StepSecurity registry, so " +
 					"`settings` must carry its own `registry` or `@scope:registry` entry. `none` is a provider-side " +
-					"selector and is never sent to the API. `pypi` and `go` require `stepsecurity` today.",
+					"selector and is never sent to the API. `pypi`, `go`, and `java` require `stepsecurity` today.",
 				Validators: []validator.String{
 					stringvalidator.OneOf(
 						stepsecurityapi.DeveloperMDMRegistryTypeStepSecurity,
@@ -174,17 +187,24 @@ func (r *developerMDMPackageConfigPolicyResource) Schema(_ context.Context, _ re
 			},
 			"clients": schema.SetAttribute{
 				Optional:    true,
+				Computed:    true,
 				ElementType: types.StringType,
-				MarkdownDescription: "PyPI only, and required for it: which Python clients the policy configures. " +
-					"Valid members are `pip` and `uv`. Order is irrelevant.",
+				MarkdownDescription: "Which package clients the policy configures. `pypi` takes `pip` and `uv` and " +
+					"requires at least one. `java` takes only `maven`, and defaults to `[\"maven\"]` when omitted, " +
+					"because Maven is the one build tool a Java policy configures and the API stores that singleton " +
+					"either way. `npm` and `go` take no clients. Order is irrelevant.",
 				Validators: []validator.Set{
 					setvalidator.SizeAtLeast(1),
 					setvalidator.ValueStringsAre(
 						stringvalidator.OneOf(
 							stepsecurityapi.DeveloperMDMPyPIClientPip,
 							stepsecurityapi.DeveloperMDMPyPIClientUv,
+							stepsecurityapi.DeveloperMDMJavaClientMaven,
 						),
 					),
+				},
+				PlanModifiers: []planmodifier.Set{
+					developerMDMPackageConfigClientsDefault{},
 				},
 			},
 			"created_by": schema.StringAttribute{
@@ -205,6 +225,49 @@ func (r *developerMDMPackageConfigPolicyResource) Schema(_ context.Context, _ re
 			},
 		},
 	}
+}
+
+// developerMDMPackageConfigClientsDefault resolves `clients` for a configuration that omits
+// it, against the target the plan resolved. Java always configures Maven, so the API stores
+// and returns ["maven"] whether or not the request carried it: planning null there would make
+// the apply result inconsistent with the plan. Every other target keeps null, which is what
+// the request builder reads as "this target has no clients".
+type developerMDMPackageConfigClientsDefault struct{}
+
+func (m developerMDMPackageConfigClientsDefault) Description(_ context.Context) string {
+	return "Defaults clients to [\"maven\"] for a java policy that omits it, and to null for every other target."
+}
+
+func (m developerMDMPackageConfigClientsDefault) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m developerMDMPackageConfigClientsDefault) PlanModifySet(ctx context.Context, req planmodifier.SetRequest, resp *planmodifier.SetResponse) {
+	// A configured value -- known, unknown, or deliberately invalid -- is never replaced.
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+
+	var target types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("target"), &target)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// An unknown target cannot choose a default. Leaving the value unknown makes Terraform
+	// plan again at apply, when the resolved target decides -- writing null or ["maven"]
+	// here would be a guess.
+	if target.IsUnknown() {
+		resp.PlanValue = types.SetUnknown(types.StringType)
+		return
+	}
+
+	if developerMDMPackageConfigTarget(target) != stepsecurityapi.DeveloperMDMTargetJava {
+		resp.PlanValue = types.SetNull(types.StringType)
+		return
+	}
+
+	resp.PlanValue = stringSetValueOrNull(developerMDMPackageConfigClients[stepsecurityapi.DeveloperMDMTargetJava], &resp.Diagnostics)
 }
 
 // Configure adds the provider configured client to the resource.
@@ -358,12 +421,15 @@ func (r *developerMDMPackageConfigPolicyResource) ImportState(ctx context.Contex
 }
 
 // developerMDMPackageConfigSecureRegistryHint explains a 409 only for policies that actually
-// ask for the tenant's StepSecurity secure registry. The API client wraps errors with
-// fmt.Errorf and discards the status code, so the hint is appended rather than matched on --
-// but a settings-only npm policy never hits the secure-registry gate, so claiming it does
-// would send the user chasing the wrong problem.
+// ask for the tenant's StepSecurity secure registry. The hint is appended to every failure
+// rather than matched on a status, so it has to stay silent wherever the guess would be
+// wrong: a settings-only npm policy never hits the secure-registry gate, and java has more
+// than one cause for a 409 -- the tenant's registry key, or Maven access not being enabled --
+// plus a 500 when the eligibility lookup itself fails. The error already carries the API's
+// own reason, so naming onboarding there would point the admin at the wrong action.
 func developerMDMPackageConfigSecureRegistryHint(model developerMDMPackageConfigPolicyModel) string {
-	if developerMDMPackageConfigRegistrySelector(model.RegistryType) == stepsecurityapi.DeveloperMDMRegistryTypeNone {
+	if developerMDMPackageConfigRegistrySelector(model.RegistryType) == stepsecurityapi.DeveloperMDMRegistryTypeNone ||
+		developerMDMPackageConfigTarget(model.Target) == stepsecurityapi.DeveloperMDMTargetJava {
 		return ""
 	}
 	return "\n\nThis policy selects the StepSecurity secure registry. A 409 here means the tenant's " +
@@ -397,10 +463,12 @@ func buildDeveloperMDMPackageConfigPolicyRequest(ctx context.Context, model deve
 	if selector := developerMDMPackageConfigRegistrySelector(model.RegistryType); selector != stepsecurityapi.DeveloperMDMRegistryTypeNone {
 		spec.Registry = &stepsecurityapi.DeveloperMDMRegistryRef{Type: selector}
 	}
-	switch target {
-	case stepsecurityapi.DeveloperMDMTargetNPM:
+	switch {
+	case target == stepsecurityapi.DeveloperMDMTargetNPM:
 		spec.Settings = developerMDMPackageConfigSettings(ctx, model.Settings, diags)
-	case stepsecurityapi.DeveloperMDMTargetPyPI:
+	case developerMDMPackageConfigClients[target] != nil:
+		// For java the plan modifier has already resolved the canonical singleton, so the
+		// request carries it explicitly rather than relying on the API's own default.
 		spec.Clients = sortedStringSet(ctx, model.Clients, diags)
 	}
 	if diags.HasError() {
@@ -506,7 +574,8 @@ func applyDeveloperMDMPackageConfigPolicyToModel(ctx context.Context, policy *st
 		target = stepsecurityapi.DeveloperMDMTargetNPM
 	}
 	switch target {
-	case stepsecurityapi.DeveloperMDMTargetNPM, stepsecurityapi.DeveloperMDMTargetPyPI, stepsecurityapi.DeveloperMDMTargetGo:
+	case stepsecurityapi.DeveloperMDMTargetNPM, stepsecurityapi.DeveloperMDMTargetPyPI,
+		stepsecurityapi.DeveloperMDMTargetGo, stepsecurityapi.DeveloperMDMTargetJava:
 	default:
 		diags.AddError(
 			"Unsupported Developer MDM policy target",
@@ -607,12 +676,31 @@ func validateDeveloperMDMPackageConfigPolicy(_ context.Context, model developerM
 				fmt.Sprintf("`settings` cannot be set when `target` is %q. Remove it or set `target = \"npm\"`.", target),
 			)
 		}
-		if hasClients && target != stepsecurityapi.DeveloperMDMTargetPyPI {
+		allowedClients := developerMDMPackageConfigClients[target]
+		switch {
+		case !hasClients:
+		case allowedClients == nil:
 			diags.AddAttributeError(
 				path.Root("clients"),
-				"Clients are PyPI only",
-				fmt.Sprintf("`clients` cannot be set when `target` is %q. Remove it or set `target = \"pypi\"`.", target),
+				"Clients are not supported for this target",
+				fmt.Sprintf("`clients` cannot be set when `target` is %q. Remove it, or set `target` to %q or %q.",
+					target, stepsecurityapi.DeveloperMDMTargetPyPI, stepsecurityapi.DeveloperMDMTargetJava),
 			)
+		default:
+			for _, element := range model.Clients.Elements() {
+				value, ok := element.(types.String)
+				// Null and unknown elements are owned by the null check below and by the
+				// deferral rule; the schema validator owns values outside the union.
+				if !ok || value.IsNull() || value.IsUnknown() || slices.Contains(allowedClients, value.ValueString()) {
+					continue
+				}
+				diags.AddAttributeError(
+					path.Root("clients").AtSetValue(value),
+					"Client is not valid for this target",
+					fmt.Sprintf("`clients` contains %q, which a %q package config policy does not configure. Valid members are %q.",
+						value.ValueString(), target, allowedClients),
+				)
+			}
 		}
 		if target == stepsecurityapi.DeveloperMDMTargetPyPI && clientsKnown && model.Clients.IsNull() {
 			diags.AddAttributeError(

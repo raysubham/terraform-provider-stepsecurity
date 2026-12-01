@@ -14,6 +14,7 @@ import (
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -56,6 +57,15 @@ func packageConfigModel(mutators ...func(*developerMDMPackageConfigPolicyModel))
 	return model
 }
 
+// packageConfigPlan turns a model into the tfsdk.Plan the framework would hand a plan
+// modifier, and is also the raw value the ValidateConfig tests read their config from.
+func packageConfigPlan(t *testing.T, resourceSchema schema.Schema, model developerMDMPackageConfigPolicyModel) tfsdk.Plan {
+	t.Helper()
+	plan := tfsdk.Plan{Schema: resourceSchema}
+	require.False(t, plan.Set(context.Background(), model).HasError(), "setting plan failed")
+	return plan
+}
+
 // packageConfigValidateConfig drives the real ValidateConfig entry point through
 // tfsdk.Config.Get rather than calling the validation helper with a preconstructed model.
 // That path is the point of these tests: while the IDE extension model held a Go slice, Get
@@ -67,8 +77,7 @@ func packageConfigValidateConfig(t *testing.T, model developerMDMPackageConfigPo
 	resourceUnderTest := &developerMDMPackageConfigPolicyResource{}
 	resourceSchema := packageConfigSchema(t)
 
-	plan := tfsdk.Plan{Schema: resourceSchema}
-	require.False(t, plan.Set(ctx, model).HasError(), "setting plan failed")
+	plan := packageConfigPlan(t, resourceSchema, model)
 	config := tfsdk.Config{Raw: plan.Raw, Schema: resourceSchema}
 
 	resp := &fwresource.ValidateConfigResponse{}
@@ -126,6 +135,12 @@ func TestDeveloperMDMPackageConfigPolicyResource_Schema(t *testing.T) {
 	registryType, ok := attrs["registry_type"].(schema.StringAttribute)
 	require.True(t, ok, "registry_type should be a string attribute")
 	assert.Empty(t, registryType.PlanModifiers, "registry_type must not carry a plan modifier, in particular not UseStateForUnknown")
+
+	// A java policy's clients are resolved at plan time, so the attribute has to be
+	// computed: optional-only would plan null and apply ["maven"].
+	clients, ok := attrs["clients"].(schema.SetAttribute)
+	require.True(t, ok, "clients should be a set attribute")
+	assert.True(t, clients.Computed, "clients must be computed so the java default can be planned")
 }
 
 // TestDeveloperMDMPackageConfigPolicy_RegistryDefaultIsUnconditional pins the framework
@@ -143,6 +158,80 @@ func TestDeveloperMDMPackageConfigPolicy_RegistryDefaultIsUnconditional(t *testi
 	registryType.Default.DefaultString(ctx, defaults.StringRequest{Path: path.Root("registry_type")}, resp)
 	require.False(t, resp.Diagnostics.HasError(), "default errors: %v", resp.Diagnostics)
 	assert.Equal(t, stepsecurityapi.DeveloperMDMRegistryTypeStepSecurity, resp.PlanValue.ValueString())
+}
+
+// TestDeveloperMDMPackageConfigPolicy_ClientsDefault drives the plan modifier that resolves
+// an omitted clients list. The java singleton has to be planned, not left to the API: the
+// backend stores ["maven"] either way, so a null plan would come back changed and surface as
+// "Provider produced inconsistent result after apply". The modifier never reads the prior
+// value, so these rows cover create, rename and replacement alike.
+func TestDeveloperMDMPackageConfigPolicy_ClientsDefault(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	resourceSchema := packageConfigSchema(t)
+	clients, ok := resourceSchema.Attributes["clients"].(schema.SetAttribute)
+	require.True(t, ok, "clients should be a set attribute")
+	require.NotEmpty(t, clients.PlanModifiers, "clients must carry the default plan modifier")
+
+	null := types.SetNull(types.StringType)
+	unknown := types.SetUnknown(types.StringType)
+	maven := stringSet(t, stepsecurityapi.DeveloperMDMJavaClientMaven)
+	java := types.StringValue(stepsecurityapi.DeveloperMDMTargetJava)
+
+	cases := map[string]struct {
+		target types.String
+		config types.Set
+		want   types.Set
+	}{
+		"java resolves the canonical singleton": {target: java, config: null, want: maven},
+		"npm stays null":                        {target: types.StringValue(stepsecurityapi.DeveloperMDMTargetNPM), config: null, want: null},
+		// A target that does take clients still gets no default: only java has one.
+		"pypi stays null": {target: types.StringValue(stepsecurityapi.DeveloperMDMTargetPyPI), config: null, want: null},
+		// Guessing here would plan a value the resolved target may contradict.
+		"unknown target stays unknown": {target: types.StringUnknown(), config: null, want: unknown},
+		"explicit maven is left alone": {target: java, config: maven, want: maven},
+		// A configured value that is not yet resolved must not be replaced by a default.
+		"configured unknown is left alone": {target: java, config: unknown, want: unknown},
+	}
+
+	for name, tc := range cases {
+		tc := tc
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// `clients` is computed, so a null configuration reaches the modifier as
+			// unknown -- MarkComputedNilsAsUnknown runs first. Seeding the planned value
+			// from the configuration instead would let a deleted reset-to-null pass.
+			planned := tc.config
+			if planned.IsNull() {
+				planned = unknown
+			}
+
+			plan := packageConfigPlan(t, resourceSchema, packageConfigModel(func(m *developerMDMPackageConfigPolicyModel) {
+				m.Target = tc.target
+				m.Clients = planned
+			}))
+
+			req := planmodifier.SetRequest{
+				Path:        path.Root("clients"),
+				Plan:        plan,
+				ConfigValue: tc.config,
+				PlanValue:   planned,
+			}
+			// Driving whatever the schema wires up, in the framework's order: the response
+			// is seeded with the current plan value and each modifier sees the previous
+			// one's result, so a modifier that returns early leaves the value as it is.
+			resp := &planmodifier.SetResponse{PlanValue: planned}
+			for _, modifier := range clients.PlanModifiers {
+				modifier.PlanModifySet(ctx, req, resp)
+				req.PlanValue = resp.PlanValue
+			}
+
+			require.False(t, resp.Diagnostics.HasError(), "unexpected diags: %v", resp.Diagnostics)
+			assert.True(t, tc.want.Equal(resp.PlanValue), "want %v, got %v", tc.want, resp.PlanValue)
+		})
+	}
 }
 
 func TestDeveloperMDMPackageConfigPolicy_BuildRequestDefaults(t *testing.T) {
@@ -234,6 +323,16 @@ func TestDeveloperMDMPackageConfigPolicy_BuildRequestShapes(t *testing.T) {
 				m.RegistryType = types.StringNull()
 			},
 			spec: `{"registry":{"type":"stepsecurity"}}`,
+		},
+		// The plan modifier resolves the singleton, so the request states it rather than
+		// relying on the API applying its own default to an omitted list.
+		"java carries the canonical client singleton": {
+			mutate: func(m *developerMDMPackageConfigPolicyModel) {
+				m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetJava)
+				m.RegistryType = types.StringNull()
+				m.Clients = stringSet(t, stepsecurityapi.DeveloperMDMJavaClientMaven)
+			},
+			spec: `{"registry":{"type":"stepsecurity"},"clients":["maven"]}`,
 		},
 	}
 
@@ -329,7 +428,7 @@ func TestDeveloperMDMPackageConfigPolicy_ValidateConfigDefersUnknowns(t *testing
 				m.Settings = types.MapUnknown(types.StringType)
 				m.Clients = stringSet(t, "pip") // known invalid on npm
 			},
-			siblingSummary: "Clients are PyPI only",
+			siblingSummary: "Clients are not supported for this target",
 		},
 		"settings value unknown": {
 			mutate: func(m *developerMDMPackageConfigPolicyModel) {
@@ -348,6 +447,8 @@ func TestDeveloperMDMPackageConfigPolicy_ValidateConfigDefersUnknowns(t *testing
 			},
 			siblingSummary: "Registry type \"none\" is npm only",
 		},
+		// Which clients are allowed depends on the target, so both clients rules -- the
+		// per-target membership check and the takes-no-clients check -- wait for it.
 		"unknown target": {
 			mutate: func(m *developerMDMPackageConfigPolicyModel) {
 				m.Target = types.StringUnknown()
@@ -459,14 +560,37 @@ func TestDeveloperMDMPackageConfigPolicy_ValidateConfigRejections(t *testing.T) 
 			mutate: func(m *developerMDMPackageConfigPolicyModel) {
 				m.Clients = stringSet(t, "pip")
 			},
-			summary: "Clients are PyPI only",
+			summary: "Clients are not supported for this target",
 		},
 		"clients on go": {
 			mutate: func(m *developerMDMPackageConfigPolicyModel) {
 				m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetGo)
 				m.Clients = stringSet(t, "pip")
 			},
-			summary: "Clients are PyPI only",
+			summary: "Clients are not supported for this target",
+		},
+		// The clients union is shared across targets, so only this check keeps a member
+		// from leaking into the wrong ecosystem's spec.
+		"pypi client on java": {
+			mutate: func(m *developerMDMPackageConfigPolicyModel) {
+				m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetJava)
+				m.Clients = stringSet(t, stepsecurityapi.DeveloperMDMPyPIClientPip)
+			},
+			summary: "Client is not valid for this target",
+		},
+		"java client on pypi": {
+			mutate: func(m *developerMDMPackageConfigPolicyModel) {
+				m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetPyPI)
+				m.Clients = stringSet(t, stepsecurityapi.DeveloperMDMJavaClientMaven)
+			},
+			summary: "Client is not valid for this target",
+		},
+		"settings on java": {
+			mutate: func(m *developerMDMPackageConfigPolicyModel) {
+				m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetJava)
+				m.Settings = packageConfigStringSettings(t, map[string]string{"fetch-retries": "3"})
+			},
+			summary: "Settings are npm only",
 		},
 		"pypi without clients": {
 			mutate: func(m *developerMDMPackageConfigPolicyModel) {
@@ -485,6 +609,13 @@ func TestDeveloperMDMPackageConfigPolicy_ValidateConfigRejections(t *testing.T) 
 		"none on go": {
 			mutate: func(m *developerMDMPackageConfigPolicyModel) {
 				m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetGo)
+				m.RegistryType = types.StringValue(stepsecurityapi.DeveloperMDMRegistryTypeNone)
+			},
+			summary: "Registry type \"none\" is npm only",
+		},
+		"none on java": {
+			mutate: func(m *developerMDMPackageConfigPolicyModel) {
+				m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetJava)
 				m.RegistryType = types.StringValue(stepsecurityapi.DeveloperMDMRegistryTypeNone)
 			},
 			summary: "Registry type \"none\" is npm only",
@@ -750,6 +881,14 @@ func TestDeveloperMDMPackageConfigPolicy_ApplyToModelShapes(t *testing.T) {
 			spec:     `{"registry":{"type":"stepsecurity"}}`,
 			selector: stepsecurityapi.DeveloperMDMRegistryTypeStepSecurity,
 		},
+		// The canonical singleton the API returns is what import and refresh put in state,
+		// so both authoring forms settle on the same value.
+		"java": {
+			target:   stepsecurityapi.DeveloperMDMTargetJava,
+			spec:     `{"registry":{"type":"stepsecurity"},"clients":["maven"]}`,
+			selector: stepsecurityapi.DeveloperMDMRegistryTypeStepSecurity,
+			clients:  []string{stepsecurityapi.DeveloperMDMJavaClientMaven},
+		},
 	}
 
 	for name, tc := range cases {
@@ -839,6 +978,15 @@ func TestDeveloperMDMPackageConfigPolicy_SecureRegistryHint(t *testing.T) {
 		m.RegistryType = types.StringValue(stepsecurityapi.DeveloperMDMRegistryTypeNone)
 	})
 	assert.Empty(t, developerMDMPackageConfigSecureRegistryHint(settingsOnly))
+
+	// Java does reach the gate, but a 409 there can also mean Maven access is not enabled
+	// for the tenant, and a 500 means the eligibility lookup failed. The API states the
+	// reason in the body the error carries, so the provider must not name a cause.
+	java := packageConfigModel(func(m *developerMDMPackageConfigPolicyModel) {
+		m.Target = types.StringValue(stepsecurityapi.DeveloperMDMTargetJava)
+		m.Clients = stringSet(t, stepsecurityapi.DeveloperMDMJavaClientMaven)
+	})
+	assert.Empty(t, developerMDMPackageConfigSecureRegistryHint(java))
 }
 
 // TestAccDeveloperMDMPackageConfigPolicyResource runs against the real API.
@@ -932,6 +1080,68 @@ func TestAccDeveloperMDMPackageConfigPolicyPyPIResource(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestAccDeveloperMDMPackageConfigPolicyJavaResource exercises the Java shape against the
+// real API. Java always configures Maven, so the omitted and explicit forms describe the same
+// policy: the first must apply without an inconsistent result, and the second must then plan
+// clean, which is also the shape Terraform generates from the console's import block.
+func TestAccDeveloperMDMPackageConfigPolicyJavaResource(t *testing.T) {
+	const resourceName = "stepsecurity_developer_mdm_package_config_policy.java"
+	const name = "tf-acc java package config policy"
+
+	resourcehelper.Test(t, resourcehelper.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resourcehelper.TestStep{
+			// Create with clients omitted: the plan has to carry the singleton the API stores.
+			{
+				Config: testAccDeveloperMDMPackageConfigPolicyJavaConfig(name, "maven central", ""),
+				Check: resourcehelper.ComposeAggregateTestCheckFunc(
+					resourcehelper.TestCheckResourceAttr(resourceName, "target", stepsecurityapi.DeveloperMDMTargetJava),
+					resourcehelper.TestCheckResourceAttr(resourceName, "registry_type", stepsecurityapi.DeveloperMDMRegistryTypeStepSecurity),
+					resourcehelper.TestCheckResourceAttr(resourceName, "clients.0", stepsecurityapi.DeveloperMDMJavaClientMaven),
+					resourcehelper.TestCheckNoResourceAttr(resourceName, "settings.%"),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			// The same policy written out in full is not a change. This is also what
+			// Terraform generates from the console's import block.
+			{
+				Config:   testAccDeveloperMDMPackageConfigPolicyJavaConfig(name, "maven central", javaExplicitBody),
+				PlanOnly: true,
+			},
+			// Rename with clients omitted: a computed attribute with a null configuration
+			// goes unknown on every update, so the modifier has to resolve it again rather
+			// than leaving the API to fill it in.
+			{
+				Config: testAccDeveloperMDMPackageConfigPolicyJavaConfig(name, "maven central renamed", ""),
+				Check: resourcehelper.ComposeAggregateTestCheckFunc(
+					resourcehelper.TestCheckResourceAttr(resourceName, "description", "maven central renamed"),
+					resourcehelper.TestCheckResourceAttr(resourceName, "clients.0", stepsecurityapi.DeveloperMDMJavaClientMaven),
+				),
+			},
+		},
+	})
+}
+
+// javaExplicitBody is the body a java policy's defaults resolve to, written out.
+const javaExplicitBody = `  registry_type = "stepsecurity"
+  clients       = ["maven"]
+`
+
+func testAccDeveloperMDMPackageConfigPolicyJavaConfig(name, description, body string) string {
+	return fmt.Sprintf(`
+resource "stepsecurity_developer_mdm_package_config_policy" "java" {
+  name        = %q
+  description = %q
+  target      = "java"
+%s}
+`, name, description, body)
 }
 
 func testAccDeveloperMDMPackageConfigPolicyComputedConfig(name, description string) string {
