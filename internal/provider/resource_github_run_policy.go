@@ -878,6 +878,8 @@ func (r *githubRunPolicyResource) Update(ctx context.Context, req resource.Updat
 		updateRequest.PolicyConfig.HardenRunnerTargetLabels = hardenRunnerTargetLabelValues
 	}
 
+	// The PUT replaces the whole policy, so an omitted attribute must still send the
+	// current value. UseStateForUnknown puts the prior state value in the plan for that.
 	if !policyConfig.HardenRunnerExcludedLabels.IsNull() && !policyConfig.HardenRunnerExcludedLabels.IsUnknown() {
 		var hardenRunnerExcludedLabelValues []string
 		diags = policyConfig.HardenRunnerExcludedLabels.ElementsAs(ctx, &hardenRunnerExcludedLabelValues, false)
