@@ -1014,7 +1014,7 @@ func TestAccDeveloperMDMPackageConfigPolicyResource(t *testing.T) {
 					resourcehelper.TestCheckResourceAttr(resourceName, "target", stepsecurityapi.DeveloperMDMTargetNPM),
 					resourcehelper.TestCheckResourceAttr(resourceName, "registry_type", stepsecurityapi.DeveloperMDMRegistryTypeStepSecurity),
 					resourcehelper.TestCheckResourceAttr(resourceName, "settings.%", "2"),
-					resourcehelper.TestCheckResourceAttr(resourceName, "settings.fetch-retries", "3"),
+					resourcehelper.TestCheckResourceAttr(resourceName, "settings.save-exact", "true"),
 					resourcehelper.TestCheckResourceAttrSet(resourceName, "policy_id"),
 					resourcehelper.TestCheckResourceAttrSet(resourceName, "id"),
 				),
@@ -1156,7 +1156,7 @@ resource "stepsecurity_developer_mdm_package_config_policy" "test" {
 
   settings = {
     "@example:registry" = terraform_data.registry.output
-    "fetch-retries"     = "3"
+    "save-exact"        = "true"
   }
 }
 `, name, description)

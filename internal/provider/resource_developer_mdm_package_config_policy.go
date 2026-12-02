@@ -163,8 +163,10 @@ func (r *developerMDMPackageConfigPolicyResource) Schema(_ context.Context, _ re
 			"settings": schema.MapAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
-				MarkdownDescription: "npm only. Additional `.npmrc` keys written to the managed device, for example " +
-					"`fetch-retries` or a third-party `@scope:registry`. Values are always strings, including " +
+				MarkdownDescription: "npm only. Additional `.npmrc` keys written to the managed device. The API currently accepts " +
+					"`save-exact`, `engine-strict` and `fund` (each `true` or `false`), `registry` (only with " +
+					"`registry_type = \"none\"`), a third-party `@scope:registry`, and a URL-scoped " +
+					"`//host/path/:_authToken`, and rejects any other key. Values are always strings, including " +
 					"numeric- and boolean-looking ones. Registry URLs must already be in the API's canonical form " +
 					"(https, no embedded credentials, no query or fragment, lowercase host, a percent-encoded " +
 					"path, exactly one trailing slash) and keys and values must have no leading or trailing " +

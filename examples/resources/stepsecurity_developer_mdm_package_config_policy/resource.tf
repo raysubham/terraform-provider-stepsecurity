@@ -25,8 +25,8 @@ resource "stepsecurity_developer_mdm_package_config_policy" "npm_combined" {
   description = "StepSecurity registry plus shared npm client settings"
 
   settings = {
-    "fetch-retries"      = "3"
-    "audit"              = "false"
+    "save-exact"         = "true"
+    "engine-strict"      = "true"
     "@internal:registry" = "https://registry.example.com/npm/"
   }
 }
@@ -47,7 +47,7 @@ resource "stepsecurity_developer_mdm_package_config_policy" "npm_settings_only" 
     "registry"                               = "https://registry.example.com/npm/"
     "@example:registry"                      = "https://registry.example.com/npm/"
     "//registry.example.com/npm/:_authToken" = "$${EXAMPLE_NPM_TOKEN}"
-    "fetch-retries"                          = "3"
+    "save-exact"                             = "true"
   }
 }
 

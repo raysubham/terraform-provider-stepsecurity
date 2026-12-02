@@ -40,8 +40,8 @@ resource "stepsecurity_developer_mdm_package_config_policy" "npm_combined" {
   description = "StepSecurity registry plus shared npm client settings"
 
   settings = {
-    "fetch-retries"      = "3"
-    "audit"              = "false"
+    "save-exact"         = "true"
+    "engine-strict"      = "true"
     "@internal:registry" = "https://registry.example.com/npm/"
   }
 }
@@ -62,7 +62,7 @@ resource "stepsecurity_developer_mdm_package_config_policy" "npm_settings_only" 
     "registry"                               = "https://registry.example.com/npm/"
     "@example:registry"                      = "https://registry.example.com/npm/"
     "//registry.example.com/npm/:_authToken" = "$${EXAMPLE_NPM_TOKEN}"
-    "fetch-retries"                          = "3"
+    "save-exact"                             = "true"
   }
 }
 
@@ -130,7 +130,7 @@ resource "stepsecurity_developer_mdm_profile" "packages" {
 - `clients` (Set of String) Which package clients the policy configures. `pypi` takes `pip` and `uv` and requires at least one. `java` takes only `maven`, and defaults to `["maven"]` when omitted, because Maven is the one build tool a Java policy configures and the API stores that singleton either way. `npm` and `go` take no clients. Order is irrelevant.
 - `description` (String) Optional human-readable description.
 - `registry_type` (String) Which registry the managed package config points at. Defaults to `stepsecurity` (the tenant's StepSecurity secure registry) for every target, including when npm `settings` are present -- adding settings to an existing policy keeps the StepSecurity registry and produces a combined configuration. The only other value is `none`, which is npm only and selects a settings-only policy: no provider-managed StepSecurity registry, so `settings` must carry its own `registry` or `@scope:registry` entry. `none` is a provider-side selector and is never sent to the API. `pypi`, `go`, and `java` require `stepsecurity` today.
-- `settings` (Map of String) npm only. Additional `.npmrc` keys written to the managed device, for example `fetch-retries` or a third-party `@scope:registry`. Values are always strings, including numeric- and boolean-looking ones. Registry URLs must already be in the API's canonical form (https, no embedded credentials, no query or fragment, lowercase host, a percent-encoded path, exactly one trailing slash) and keys and values must have no leading or trailing spaces or tabs, because the API rewrites non-canonical input and Terraform would then report an inconsistent result after apply. Authenticate with an environment reference such as `$${EXAMPLE_NPM_TOKEN}`, which is written literally into `.npmrc` for the device to resolve; never place a real credential here. Omit the attribute to remove all settings; an empty map is rejected.
+- `settings` (Map of String) npm only. Additional `.npmrc` keys written to the managed device. The API currently accepts `save-exact`, `engine-strict` and `fund` (each `true` or `false`), `registry` (only with `registry_type = "none"`), a third-party `@scope:registry`, and a URL-scoped `//host/path/:_authToken`, and rejects any other key. Values are always strings, including numeric- and boolean-looking ones. Registry URLs must already be in the API's canonical form (https, no embedded credentials, no query or fragment, lowercase host, a percent-encoded path, exactly one trailing slash) and keys and values must have no leading or trailing spaces or tabs, because the API rewrites non-canonical input and Terraform would then report an inconsistent result after apply. Authenticate with an environment reference such as `$${EXAMPLE_NPM_TOKEN}`, which is written literally into `.npmrc` for the device to resolve; never place a real credential here. Omit the attribute to remove all settings; an empty map is rejected.
 - `target` (String) Package ecosystem this policy governs: `npm` (default), `pypi`, `go`, or `java`. `java` configures Maven, which is its only build tool, and requires Maven registry access to be enabled for the tenant -- a secure registry key on its own is not enough, and the API rejects the policy until that access is enabled. The API rejects changing a policy's target in place, so a change here replaces the policy.
 
 ### Read-Only
