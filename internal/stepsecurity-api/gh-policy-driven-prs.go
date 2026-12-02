@@ -45,6 +45,7 @@ type AutoRemdiationOptions struct {
 	ActionsToReplaceWithStepSecurityActions []string               `json:"actions_to_replace_with_step_security_actions"`
 	CustomActionsToReplace                  map[string]string      `json:"custom_actions_to_replace,omitempty"`
 	ReplaceByMajorTag                       *bool                  `json:"replace_by_major_tag,omitempty"`
+	SkipImmutableReleaseTags                *bool                  `json:"skip_immutable_release_tags,omitempty"`
 	ExemptedFromReplacement                 []string               `json:"exempted_from_replacement,omitempty"`
 	UpdatePrecommitFile                     []string               `json:"update_precommit_file,omitempty"`
 	CustomPrecommitConfig                   *CustomPrecommitConfig `json:"custom_precommit_config,omitempty"`
@@ -84,6 +85,7 @@ type controlSettings struct {
 	ActionsToReplace                    map[string]string                    `json:"actions_to_replace"`
 	CustomActionsToReplace              map[string]string                    `json:"custom_actions_to_replace"`
 	ReplaceByMajorTag                   *bool                                `json:"replace_by_major_tag,omitempty"`
+	SkipImmutableReleaseTags            *bool                                `json:"skip_immutable_release_tags,omitempty"`
 	ExemptedFromReplacement             []string                             `json:"exempted_from_replacement"`
 	ReplaceAllActions                   *bool                                `json:"replace_all_actions,omitempty"`
 	LabelsToReplace                     map[string]string                    `json:"labels_to_replace"`
@@ -110,6 +112,33 @@ type DependabotConfig struct {
 	CoolDownYAML string `json:"cooldown_yaml,omitempty"`
 	GroupsYAML   string `json:"groups_yaml,omitempty"`
 	OptionsYAML  string `json:"options_yaml,omitempty"`
+	// The API parses cooldown_yaml and groups_yaml when a config is written and stores
+	// the result in these structured fields; it does not keep or return the YAML text.
+	// options_yaml is stored as written. Reads use these to recover the YAML.
+	CoolDown *DependabotCoolDown        `json:"cooldown,omitempty"`
+	Groups   map[string]DependabotGroup `json:"groups,omitempty"`
+}
+
+// DependabotCoolDown is the parsed form of cooldown_yaml as the API returns it. The JSON
+// names are the API's Go field names; the yaml tags are Dependabot's own keys, which is
+// what the provider renders back into cooldown_yaml.
+type DependabotCoolDown struct {
+	DefaultDays     int      `json:"DefaultDays,omitempty" yaml:"default-days,omitempty"`
+	SemverMajorDays int      `json:"SemverMajorDays,omitempty" yaml:"semver-major-days,omitempty"`
+	SemverMinorDays int      `json:"SemverMinorDays,omitempty" yaml:"semver-minor-days,omitempty"`
+	SemverPatchDays int      `json:"SemverPatchDays,omitempty" yaml:"semver-patch-days,omitempty"`
+	Include         []string `json:"Include,omitempty" yaml:"include,omitempty"`
+	Exclude         []string `json:"Exclude,omitempty" yaml:"exclude,omitempty"`
+}
+
+// DependabotGroup is the parsed form of one entry of groups_yaml as the API returns it.
+type DependabotGroup struct {
+	AppliesTo       string   `json:"AppliesTo,omitempty" yaml:"applies-to,omitempty"`
+	Patterns        []string `json:"Patterns,omitempty" yaml:"patterns,omitempty"`
+	ExcludePatterns []string `json:"ExcludePatterns,omitempty" yaml:"exclude-patterns,omitempty"`
+	DependencyType  string   `json:"DependencyType,omitempty" yaml:"dependency-type,omitempty"`
+	UpdateTypes     []string `json:"UpdateTypes,omitempty" yaml:"update-types,omitempty"`
+	GroupBy         string   `json:"GroupBy,omitempty" yaml:"group-by,omitempty"`
 }
 
 // HardenRunnerConfig is sent as a whole object: the API replaces it rather than merging
@@ -284,6 +313,7 @@ func (c *APIClient) CreatePolicyDrivenPRPolicy(ctx context.Context, createReques
 		ActionsToReplace:                    actionsToReplace,
 		CustomActionsToReplace:              createRequest.AutoRemdiationOptions.CustomActionsToReplace,
 		ReplaceByMajorTag:                   createRequest.AutoRemdiationOptions.ReplaceByMajorTag,
+		SkipImmutableReleaseTags:            createRequest.AutoRemdiationOptions.SkipImmutableReleaseTags,
 		ExemptedFromReplacement:             createRequest.AutoRemdiationOptions.ExemptedFromReplacement,
 		ReplaceAllActions:                   replaceAllActions,
 		LabelsToReplace:                     createRequest.AutoRemdiationOptions.LabelsToReplace,
@@ -707,6 +737,7 @@ func autoRemediationOptionsFromConfig(config policyDrivenPRInternal) AutoRemdiat
 		ActionsToReplaceWithStepSecurityActions: actionsToReplace,
 		CustomActionsToReplace:                  config.ControlSettings.CustomActionsToReplace,
 		ReplaceByMajorTag:                       config.ControlSettings.ReplaceByMajorTag,
+		SkipImmutableReleaseTags:                config.ControlSettings.SkipImmutableReleaseTags,
 		ExemptedFromReplacement:                 config.ControlSettings.ExemptedFromReplacement,
 		UpdatePrecommitFile:                     updatePrecommitFiles,
 		CustomPrecommitConfig:                   config.ControlSettings.CustomPrecommitConfig,
