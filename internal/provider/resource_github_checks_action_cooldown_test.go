@@ -144,8 +144,13 @@ func TestAccGithubChecksActionCooldownSettingsValidation(t *testing.T) {
 			settings: `{ actions_to_exempt_in_cooldown_check = ["example-org/*"] }`,
 			want:     `can't provide cooldown settings`,
 		},
-		"actions_on_other_control": {
+		"actions_on_script_injection": {
 			control:  "Script Injection",
+			settings: `{ actions_to_exempt_in_cooldown_check = ["example-org/*"] }`,
+			want:     `can't provide cooldown settings`,
+		},
+		"actions_on_other_control": {
+			control:  "NPM Package Compromised Updates",
 			settings: `{ actions_to_exempt_in_cooldown_check = ["example-org/*"] }`,
 			want:     `can't provide settings`,
 		},
