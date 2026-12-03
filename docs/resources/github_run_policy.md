@@ -482,6 +482,26 @@ resource "stepsecurity_github_run_policy" "harden_runner_policy_checks" {
   }
 }
 
+# Harden Runner Policy Example (GitHub Agentic Workflows) - gh-aw compiles each
+# agentic workflow into a .lock.yml file and controls the step order of its jobs.
+# By default the policy does not check those files. enforce_agentic_workflows checks
+# them with gh-aw's layout accepted: Harden Runner may come after gh-aw's own setup
+# steps, and gh-aw jobs that accept no user steps (such as conclusion) are skipped.
+# Other workflows are checked the same either way.
+resource "stepsecurity_github_run_policy" "harden_runner_policy_agentic_workflows" {
+  owner     = "my-org"
+  name      = "Harden Runner Policy - Agentic Workflows"
+  all_repos = true
+
+  policy_config = {
+    owner                       = "my-org"
+    name                        = "Harden Runner Policy - Agentic Workflows"
+    enable_harden_runner_policy = true
+    harden_runner_target_labels = []
+    enforce_agentic_workflows   = true
+  }
+}
+
 # Secrets Policy Example (analyze default branch) - By default the secrets policy
 # only evaluates non-default-branch runs; enable secrets_analyze_default_branch to
 # also evaluate runs on the repository default branch. Pairs well with
@@ -586,6 +606,7 @@ Optional:
 - `enable_runs_on_policy` (Boolean) Whether to enable the runs-on policy.
 - `enable_secrets_policy` (Boolean) Whether to enable the secrets policy.
 - `enable_standard_runner_labels` (Boolean) When true, the GitHub-hosted standard runner label set (ubuntu-latest, windows-latest, macos-*, arm variants, ...; kept up to date automatically) is added to `disallowed_runner_labels` (runs-on policy) and `harden_runner_target_labels` (Harden Runner policy) at evaluation time.
+- `enforce_agentic_workflows` (Boolean) Sub-feature of the Harden Runner policy. Whether the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files. When false (default), those files are not checked and the evaluation lists them as not checked. When true, they are checked with gh-aw's job layout accepted: Harden Runner may come after gh-aw's own lead-in steps (run steps, the gh-aw setup action, `actions/github-script`, `actions/download-artifact`), gh-aw jobs that accept no user steps, such as `conclusion`, are skipped, and a custom Harden Runner action must still be the first step. Other workflows are checked the same either way. Only meaningful when `enable_harden_runner_policy` is true.
 - `enforce_method` (String) How a blocked run is stopped. `api` (the default; an empty string is treated the same) cancels via the GitHub API. `prejob` defers cancellation to the StepSecurity prejob hook on the runner for eligible runs; standard GitHub-hosted runners always fall back to API cancellation.
 - `exempted_users` (Set of String) Set of exempted users (can be bots/usernames) for the secrets exfiltration policy. These users will not be subject to the secrets policy checks.
 - `harden_runner_custom_actions` (Set of String) Set of custom actions accepted as Harden Runner equivalents (in addition to `step-security/harden-runner`).
