@@ -185,6 +185,7 @@ Read-Only:
 - `all_repos` (Boolean) Whether this policy applies to all repositories in the organization.
 - `created_at` (String) The timestamp when this policy was created.
 - `created_by` (String) The user who created this policy.
+- `custom_property_rule` (Attributes List) Custom property rule this policy applies to, if any. Rows after the first combine with the row above using `and` or `or`; `and` binds first. (see [below for nested schema](#nestedatt--run_policies--custom_property_rule))
 - `customer` (String) The customer associated with the policy.
 - `last_updated_at` (String) The timestamp when this policy was last updated.
 - `last_updated_by` (String) The user who last updated this policy.
@@ -193,6 +194,17 @@ Read-Only:
 - `policy_config` (Attributes) The configuration for this run policy. (see [below for nested schema](#nestedatt--run_policies--policy_config))
 - `policy_id` (String) The unique identifier for this policy.
 - `repositories` (List of String) List of specific repositories this policy applies to.
+
+<a id="nestedatt--run_policies--custom_property_rule"></a>
+### Nested Schema for `run_policies.custom_property_rule`
+
+Read-Only:
+
+- `combine` (String) `and` or `or` with the row above; null on the first row.
+- `match` (String) `any` or `all` of `values`.
+- `property` (String) The custom property name.
+- `values` (Set of String) Values matched exactly.
+
 
 <a id="nestedatt--run_policies--policy_config"></a>
 ### Nested Schema for `run_policies.policy_config`
@@ -212,6 +224,7 @@ Read-Only:
 - `enable_runs_on_policy` (Boolean) Whether the runs-on policy is enabled.
 - `enable_secrets_policy` (Boolean) Whether the secrets policy is enabled.
 - `enable_standard_runner_labels` (Boolean) Whether the GitHub-hosted standard runner label set is added to the policy labels at evaluation time.
+- `enforce_agentic_workflows` (Boolean) When true, the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files with gh-aw's job layout accepted; when false, it does not check them.
 - `enforce_method` (String) How a blocked run is stopped: `api` (default; empty string treated the same) cancels via the GitHub API, `prejob` defers cancellation to the StepSecurity prejob hook for eligible runs.
 - `harden_runner_custom_actions` (Set of String) Set of custom actions accepted as Harden Runner equivalents (in addition to `step-security/harden-runner`).
 - `harden_runner_excluded_labels` (Set of String) Set of runner labels excluded from Harden Runner enforcement, regardless of `harden_runner_target_labels`. Entries support a `*` wildcard and match case-insensitively. Null when no labels are excluded.
