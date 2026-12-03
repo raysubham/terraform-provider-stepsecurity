@@ -467,6 +467,26 @@ resource "stepsecurity_github_run_policy" "harden_runner_policy_checks" {
   }
 }
 
+# Harden Runner Policy Example (GitHub Agentic Workflows) - gh-aw compiles each
+# agentic workflow into a .lock.yml file and controls the step order of its jobs.
+# By default the policy does not check those files. enforce_agentic_workflows checks
+# them with gh-aw's layout accepted: Harden Runner may come after gh-aw's own setup
+# steps, and gh-aw jobs that accept no user steps (such as conclusion) are skipped.
+# Other workflows are checked the same either way.
+resource "stepsecurity_github_run_policy" "harden_runner_policy_agentic_workflows" {
+  owner     = "my-org"
+  name      = "Harden Runner Policy - Agentic Workflows"
+  all_repos = true
+
+  policy_config = {
+    owner                       = "my-org"
+    name                        = "Harden Runner Policy - Agentic Workflows"
+    enable_harden_runner_policy = true
+    harden_runner_target_labels = []
+    enforce_agentic_workflows   = true
+  }
+}
+
 # Secrets Policy Example (analyze default branch) - By default the secrets policy
 # only evaluates non-default-branch runs; enable secrets_analyze_default_branch to
 # also evaluate runs on the repository default branch. Pairs well with
