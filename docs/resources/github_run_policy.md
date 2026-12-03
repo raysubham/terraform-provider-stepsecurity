@@ -482,6 +482,26 @@ resource "stepsecurity_github_run_policy" "harden_runner_policy_checks" {
   }
 }
 
+# Harden Runner Policy Example (GitHub Agentic Workflows) - gh-aw compiles each
+# agentic workflow into a .lock.yml file and controls the step order of its jobs.
+# By default the policy does not check those files. enforce_agentic_workflows checks
+# them with gh-aw's layout accepted: Harden Runner may come after gh-aw's own setup
+# steps, and gh-aw jobs that accept no user steps (such as conclusion) are skipped.
+# Other workflows are checked the same either way.
+resource "stepsecurity_github_run_policy" "harden_runner_policy_agentic_workflows" {
+  owner     = "my-org"
+  name      = "Harden Runner Policy - Agentic Workflows"
+  all_repos = true
+
+  policy_config = {
+    owner                       = "my-org"
+    name                        = "Harden Runner Policy - Agentic Workflows"
+    enable_harden_runner_policy = true
+    harden_runner_target_labels = []
+    enforce_agentic_workflows   = true
+  }
+}
+
 # Secrets Policy Example (analyze default branch) - By default the secrets policy
 # only evaluates non-default-branch runs; enable secrets_analyze_default_branch to
 # also evaluate runs on the repository default branch. Pairs well with
@@ -497,6 +517,36 @@ resource "stepsecurity_github_run_policy" "secrets_policy_default_branch" {
     enable_secrets_policy          = true
     secrets_analyze_default_branch = true
     bulk_secrets_only_mode         = true
+  }
+}
+
+# Custom Property Rule Example - Applies to repositories by GitHub custom
+# property, including repositories tagged later (the console's "Repositories
+# with a custom property" scope). Rows after the first combine with the row
+# above using "and" (default) or "or"; "and" binds first. Property names ignore
+# case; values match exactly. This rule reads:
+# (sensitive_app_level is Tier 1) OR (compliance_scope is all of pci, sox).
+resource "stepsecurity_github_run_policy" "tier1_secrets_policy" {
+  owner = "my-org"
+  name  = "Secrets Policy - Tier 1 Repositories"
+
+  custom_property_rule = [
+    {
+      property = "sensitive_app_level"
+      values   = ["Tier 1"]
+    },
+    {
+      combine  = "or"
+      property = "compliance_scope"
+      values   = ["pci", "sox"]
+      match    = "all"
+    },
+  ]
+
+  policy_config = {
+    owner                 = "my-org"
+    name                  = "Secrets Policy - Tier 1 Repositories"
+    enable_secrets_policy = true
   }
 }
 
@@ -522,6 +572,7 @@ import {
 
 - `all_orgs` (Boolean) Whether this policy applies to all organizations.
 - `all_repos` (Boolean) Whether this policy applies to all repositories in the organization.
+- `custom_property_rule` (Attributes List) Applies the policy to repositories whose GitHub custom properties match this rule, including repositories tagged later. Rows are combined in order: each row after the first says how it combines with the row above through `combine` (`and` or `or`), and `and` binds before `or`. Property names ignore case; values match exactly. Cannot be combined with `all_repos`, `repositories` or `all_orgs`. When a run's repository properties cannot be resolved, the policy is not applied to that run. (see [below for nested schema](#nestedatt--custom_property_rule))
 - `repositories` (List of String) List of specific repositories this policy applies to.
 
 ### Read-Only
@@ -555,6 +606,7 @@ Optional:
 - `enable_runs_on_policy` (Boolean) Whether to enable the runs-on policy.
 - `enable_secrets_policy` (Boolean) Whether to enable the secrets policy.
 - `enable_standard_runner_labels` (Boolean) When true, the GitHub-hosted standard runner label set (ubuntu-latest, windows-latest, macos-*, arm variants, ...; kept up to date automatically) is added to `disallowed_runner_labels` (runs-on policy) and `harden_runner_target_labels` (Harden Runner policy) at evaluation time.
+- `enforce_agentic_workflows` (Boolean) Sub-feature of the Harden Runner policy. Whether the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files. When false (default), those files are not checked and the evaluation lists them as not checked. When true, they are checked with gh-aw's job layout accepted: Harden Runner may come after gh-aw's own lead-in steps (run steps, the gh-aw setup action, `actions/github-script`, `actions/download-artifact`), gh-aw jobs that accept no user steps, such as `conclusion`, are skipped, and a custom Harden Runner action must still be the first step. Other workflows are checked the same either way. Only meaningful when `enable_harden_runner_policy` is true.
 - `enforce_method` (String) How a blocked run is stopped. `api` (the default; an empty string is treated the same) cancels via the GitHub API. `prejob` defers cancellation to the StepSecurity prejob hook on the runner for eligible runs; standard GitHub-hosted runners always fall back to API cancellation.
 - `exempted_users` (Set of String) Set of exempted users (can be bots/usernames) for the secrets exfiltration policy. These users will not be subject to the secrets policy checks.
 - `harden_runner_custom_actions` (Set of String) Set of custom actions accepted as Harden Runner equivalents (in addition to `step-security/harden-runner`).
@@ -581,6 +633,21 @@ Optional:
 
 - `forbid_labels` (Set of String) Labels that must not be present on a matching job (exact match). A rule uses either required or forbidden labels, not both. Labels are trimmed and deduplicated case-insensitively server-side.
 - `require_labels` (Set of String) Labels that must all be present on a matching job (exact match). A rule uses either required or forbidden labels, not both. Labels are trimmed and deduplicated case-insensitively server-side.
+
+
+
+<a id="nestedatt--custom_property_rule"></a>
+### Nested Schema for `custom_property_rule`
+
+Required:
+
+- `property` (String) The custom property name (case-insensitive).
+- `values` (Set of String) Values to match exactly (case-sensitive).
+
+Optional:
+
+- `combine` (String) How this row combines with the row above: `and` (default) or `or`. Omit on the first row.
+- `match` (String) `any` (default): the repository has at least one of `values`. `all`: it has every value (multi-select properties).
 
 ## Import
 

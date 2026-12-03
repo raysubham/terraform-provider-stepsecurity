@@ -28,6 +28,7 @@ resource "stepsecurity_policy_driven_pr" "org_level_all" {
     secure_docker_file                    = false
     actions_to_exempt_while_pinning       = ["actions/checkout", "actions/setup-node"]
     images_to_exempt_while_pinning        = ["amazon*"]
+    skip_immutable_release_tags           = true # leave tags of immutable GitHub releases unpinned
   }
 }
 
@@ -48,6 +49,7 @@ resource "stepsecurity_policy_driven_pr" "repo_level_config" {
     restrict_github_token_permissions     = true
     secure_docker_file                    = true
     dockerfile_patterns                   = ["Dockerfile.*", "*.Dockerfile"] # also pin files with these names, not only "Dockerfile"; requires secure_docker_file = true
+    custom_workflow_paths                 = ["ci/workflows"]                 # also fix workflow files in these folders, not only .github/workflows
     labels_to_replace = {
       "ubuntu-latest-8-cores" = "ubuntu-latest"
       "windows-latest-large"  = "windows-latest"

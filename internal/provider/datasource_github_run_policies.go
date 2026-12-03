@@ -105,6 +105,18 @@ func (d *githubRunPoliciesDataSource) Schema(_ context.Context, _ datasource.Sch
 							Computed:            true,
 							MarkdownDescription: "List of specific repositories this policy applies to.",
 						},
+						"custom_property_rule": schema.ListNestedAttribute{
+							Computed:            true,
+							MarkdownDescription: "Custom property rule this policy applies to, if any. Rows after the first combine with the row above using `and` or `or`; `and` binds first.",
+							NestedObject: schema.NestedAttributeObject{
+								Attributes: map[string]schema.Attribute{
+									"property": schema.StringAttribute{Computed: true, MarkdownDescription: "The custom property name."},
+									"values":   schema.SetAttribute{ElementType: types.StringType, Computed: true, MarkdownDescription: "Values matched exactly."},
+									"match":    schema.StringAttribute{Computed: true, MarkdownDescription: "`any` or `all` of `values`."},
+									"combine":  schema.StringAttribute{Computed: true, MarkdownDescription: "`and` or `or` with the row above; null on the first row."},
+								},
+							},
+						},
 						"policy_config": schema.SingleNestedAttribute{
 							Computed:            true,
 							MarkdownDescription: "The configuration for this run policy.",
@@ -208,6 +220,10 @@ func (d *githubRunPoliciesDataSource) Schema(_ context.Context, _ datasource.Sch
 								"block_job_container": schema.BoolAttribute{
 									Computed:            true,
 									MarkdownDescription: "When true, targeted jobs that run entirely inside a job-level `container:` are blocked (Harden Runner cannot monitor a fully containerized job on GitHub-hosted standard runners).",
+								},
+								"enforce_agentic_workflows": schema.BoolAttribute{
+									Computed:            true,
+									MarkdownDescription: "When true, the policy checks GitHub Agentic Workflows (gh-aw) compiled `*.lock.yml` files with gh-aw's job layout accepted; when false, it does not check them.",
 								},
 								"secrets_analyze_default_branch": schema.BoolAttribute{
 									Computed:            true,
@@ -328,6 +344,7 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"runs_on_mode":                      types.StringValue(policy.PolicyConfig.RunsOnMode),
 			"require_policy_store":              types.BoolValue(policy.PolicyConfig.RequirePolicyStore),
 			"block_job_container":               types.BoolValue(policy.PolicyConfig.BlockJobContainer),
+			"enforce_agentic_workflows":         types.BoolValue(policy.PolicyConfig.EnforceAgenticWorkflows),
 			"secrets_analyze_default_branch":    types.BoolValue(policy.PolicyConfig.SecretsAnalyzeDefaultBranch),
 			"enforce_method":                    types.StringValue(policy.PolicyConfig.EnforceMethod),
 		}
@@ -472,6 +489,7 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"allowed_runner_constraints":        types.MapType{ElemType: types.SetType{ElemType: types.StringType}},
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
+			"enforce_agentic_workflows":         types.BoolType,
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
@@ -483,33 +501,35 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 
 		// Create run policy object
 		runPolicyAttrs := map[string]attr.Value{
-			"owner":           types.StringValue(policy.Owner),
-			"customer":        types.StringValue(policy.Customer),
-			"policy_id":       types.StringValue(policy.PolicyID),
-			"name":            types.StringValue(policy.Name),
-			"created_by":      types.StringValue(policy.CreatedBy),
-			"created_at":      types.StringValue(policy.CreatedAt.Format(time.RFC3339)),
-			"last_updated_by": types.StringValue(policy.LastUpdatedBy),
-			"last_updated_at": types.StringValue(policy.LastUpdatedAt.Format(time.RFC3339)),
-			"all_repos":       types.BoolValue(policy.AllRepos),
-			"all_orgs":        types.BoolValue(policy.AllOrgs),
-			"repositories":    reposList,
-			"policy_config":   policyConfigObj,
+			"owner":                types.StringValue(policy.Owner),
+			"customer":             types.StringValue(policy.Customer),
+			"policy_id":            types.StringValue(policy.PolicyID),
+			"name":                 types.StringValue(policy.Name),
+			"created_by":           types.StringValue(policy.CreatedBy),
+			"created_at":           types.StringValue(policy.CreatedAt.Format(time.RFC3339)),
+			"last_updated_by":      types.StringValue(policy.LastUpdatedBy),
+			"last_updated_at":      types.StringValue(policy.LastUpdatedAt.Format(time.RFC3339)),
+			"all_repos":            types.BoolValue(policy.AllRepos),
+			"all_orgs":             types.BoolValue(policy.AllOrgs),
+			"repositories":         reposList,
+			"custom_property_rule": flattenRepoPropertyFilters(policy.RepoPropertyFilters, &resp.Diagnostics),
+			"policy_config":        policyConfigObj,
 		}
 
 		runPolicyAttrTypes := map[string]attr.Type{
-			"owner":           types.StringType,
-			"customer":        types.StringType,
-			"policy_id":       types.StringType,
-			"name":            types.StringType,
-			"created_by":      types.StringType,
-			"created_at":      types.StringType,
-			"last_updated_by": types.StringType,
-			"last_updated_at": types.StringType,
-			"all_repos":       types.BoolType,
-			"all_orgs":        types.BoolType,
-			"repositories":    types.ListType{ElemType: types.StringType},
-			"policy_config":   types.ObjectType{AttrTypes: policyConfigAttrTypes},
+			"owner":                types.StringType,
+			"customer":             types.StringType,
+			"policy_id":            types.StringType,
+			"name":                 types.StringType,
+			"created_by":           types.StringType,
+			"created_at":           types.StringType,
+			"last_updated_by":      types.StringType,
+			"last_updated_at":      types.StringType,
+			"all_repos":            types.BoolType,
+			"all_orgs":             types.BoolType,
+			"repositories":         types.ListType{ElemType: types.StringType},
+			"custom_property_rule": types.ListType{ElemType: repoPropertyFilterObjectType},
+			"policy_config":        types.ObjectType{AttrTypes: policyConfigAttrTypes},
 		}
 
 		runPolicyObj, _ := types.ObjectValue(runPolicyAttrTypes, runPolicyAttrs)
@@ -518,17 +538,18 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 
 	// Create the final list
 	runPolicyAttrTypes := map[string]attr.Type{
-		"owner":           types.StringType,
-		"customer":        types.StringType,
-		"policy_id":       types.StringType,
-		"name":            types.StringType,
-		"created_by":      types.StringType,
-		"created_at":      types.StringType,
-		"last_updated_by": types.StringType,
-		"last_updated_at": types.StringType,
-		"all_repos":       types.BoolType,
-		"all_orgs":        types.BoolType,
-		"repositories":    types.ListType{ElemType: types.StringType},
+		"owner":                types.StringType,
+		"customer":             types.StringType,
+		"policy_id":            types.StringType,
+		"name":                 types.StringType,
+		"created_by":           types.StringType,
+		"created_at":           types.StringType,
+		"last_updated_by":      types.StringType,
+		"last_updated_at":      types.StringType,
+		"all_repos":            types.BoolType,
+		"all_orgs":             types.BoolType,
+		"repositories":         types.ListType{ElemType: types.StringType},
+		"custom_property_rule": types.ListType{ElemType: repoPropertyFilterObjectType},
 		"policy_config": types.ObjectType{AttrTypes: map[string]attr.Type{
 			"owner":                             types.StringType,
 			"name":                              types.StringType,
@@ -553,6 +574,7 @@ func (d *githubRunPoliciesDataSource) Read(ctx context.Context, req datasource.R
 			"allowed_runner_constraints":        types.MapType{ElemType: types.SetType{ElemType: types.StringType}},
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
+			"enforce_agentic_workflows":         types.BoolType,
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},

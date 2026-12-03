@@ -83,6 +83,7 @@ func TestGithubRunPoliciesDataSource_ReadMappingWithPinnedActions(t *testing.T) 
 		"allowed_runner_constraints":        types.MapNull(types.SetType{ElemType: types.StringType}),
 		"require_policy_store":              types.BoolValue(policy.PolicyConfig.RequirePolicyStore),
 		"block_job_container":               types.BoolValue(policy.PolicyConfig.BlockJobContainer),
+		"enforce_agentic_workflows":         types.BoolValue(policy.PolicyConfig.EnforceAgenticWorkflows),
 		"secrets_analyze_default_branch":    types.BoolValue(policy.PolicyConfig.SecretsAnalyzeDefaultBranch),
 		"enforce_method":                    types.StringValue(policy.PolicyConfig.EnforceMethod),
 		"prejob_allowed_runner_labels":      types.SetNull(types.StringType),
@@ -122,6 +123,7 @@ func TestGithubRunPoliciesDataSource_ReadMappingWithPinnedActions(t *testing.T) 
 		"allowed_runner_constraints":        types.MapType{ElemType: types.SetType{ElemType: types.StringType}},
 		"require_policy_store":              types.BoolType,
 		"block_job_container":               types.BoolType,
+		"enforce_agentic_workflows":         types.BoolType,
 		"secrets_analyze_default_branch":    types.BoolType,
 		"enforce_method":                    types.StringType,
 		"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
@@ -325,18 +327,19 @@ func TestGithubRunPoliciesDataSource_ReadEmptyLabelsSurfaceAsEmptySet(t *testing
 }
 
 type githubRunPolicyDataSourceEntryModel struct {
-	Owner         types.String `tfsdk:"owner"`
-	Customer      types.String `tfsdk:"customer"`
-	PolicyID      types.String `tfsdk:"policy_id"`
-	Name          types.String `tfsdk:"name"`
-	CreatedBy     types.String `tfsdk:"created_by"`
-	CreatedAt     types.String `tfsdk:"created_at"`
-	LastUpdatedBy types.String `tfsdk:"last_updated_by"`
-	LastUpdatedAt types.String `tfsdk:"last_updated_at"`
-	AllRepos      types.Bool   `tfsdk:"all_repos"`
-	AllOrgs       types.Bool   `tfsdk:"all_orgs"`
-	Repositories  types.List   `tfsdk:"repositories"`
-	PolicyConfig  types.Object `tfsdk:"policy_config"`
+	Owner               types.String `tfsdk:"owner"`
+	Customer            types.String `tfsdk:"customer"`
+	PolicyID            types.String `tfsdk:"policy_id"`
+	Name                types.String `tfsdk:"name"`
+	CreatedBy           types.String `tfsdk:"created_by"`
+	CreatedAt           types.String `tfsdk:"created_at"`
+	LastUpdatedBy       types.String `tfsdk:"last_updated_by"`
+	LastUpdatedAt       types.String `tfsdk:"last_updated_at"`
+	AllRepos            types.Bool   `tfsdk:"all_repos"`
+	AllOrgs             types.Bool   `tfsdk:"all_orgs"`
+	Repositories        types.List   `tfsdk:"repositories"`
+	RepoPropertyFilters types.List   `tfsdk:"custom_property_rule"`
+	PolicyConfig        types.Object `tfsdk:"policy_config"`
 }
 
 type githubRunPolicyDataSourcePolicyConfigModel struct {
@@ -363,6 +366,7 @@ type githubRunPolicyDataSourcePolicyConfigModel struct {
 	AllowedRunnerConstraints       types.Map    `tfsdk:"allowed_runner_constraints"`
 	RequirePolicyStore             types.Bool   `tfsdk:"require_policy_store"`
 	BlockJobContainer              types.Bool   `tfsdk:"block_job_container"`
+	EnforceAgenticWorkflows        types.Bool   `tfsdk:"enforce_agentic_workflows"`
 	SecretsAnalyzeDefaultBranch    types.Bool   `tfsdk:"secrets_analyze_default_branch"`
 	EnforceMethod                  types.String `tfsdk:"enforce_method"`
 	PrejobAllowedRunnerLabels      types.Set    `tfsdk:"prejob_allowed_runner_labels"`
@@ -396,17 +400,18 @@ func testGithubRunPoliciesDataSourceConfigValue(t *testing.T, model githubRunPol
 
 func testRunPolicyDataSourceAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
-		"owner":           types.StringType,
-		"customer":        types.StringType,
-		"policy_id":       types.StringType,
-		"name":            types.StringType,
-		"created_by":      types.StringType,
-		"created_at":      types.StringType,
-		"last_updated_by": types.StringType,
-		"last_updated_at": types.StringType,
-		"all_repos":       types.BoolType,
-		"all_orgs":        types.BoolType,
-		"repositories":    types.ListType{ElemType: types.StringType},
+		"owner":                types.StringType,
+		"customer":             types.StringType,
+		"policy_id":            types.StringType,
+		"name":                 types.StringType,
+		"created_by":           types.StringType,
+		"created_at":           types.StringType,
+		"last_updated_by":      types.StringType,
+		"last_updated_at":      types.StringType,
+		"all_repos":            types.BoolType,
+		"all_orgs":             types.BoolType,
+		"repositories":         types.ListType{ElemType: types.StringType},
+		"custom_property_rule": types.ListType{ElemType: repoPropertyFilterObjectType},
 		"policy_config": types.ObjectType{AttrTypes: map[string]attr.Type{
 			"owner":                             types.StringType,
 			"name":                              types.StringType,
@@ -431,6 +436,7 @@ func testRunPolicyDataSourceAttrTypes() map[string]attr.Type {
 			"allowed_runner_constraints":        types.MapType{ElemType: types.SetType{ElemType: types.StringType}},
 			"require_policy_store":              types.BoolType,
 			"block_job_container":               types.BoolType,
+			"enforce_agentic_workflows":         types.BoolType,
 			"secrets_analyze_default_branch":    types.BoolType,
 			"enforce_method":                    types.StringType,
 			"prejob_allowed_runner_labels":      types.SetType{ElemType: types.StringType},
