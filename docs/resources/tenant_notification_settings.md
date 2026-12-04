@@ -49,13 +49,17 @@ resource "stepsecurity_tenant_notification_settings" "this" {
   }
 
   developer_mdm = {
-    new_ides           = true
-    new_ide_extensions = true
-    new_ai_agents      = true
-    new_mcp_servers    = true
-    new_agent_skills   = false
-    suspicious_files   = true
-    config_changes     = false
+    new_ides             = true
+    new_ide_extensions   = true
+    new_ai_agents        = true
+    new_mcp_servers      = true
+    new_agent_skills     = false
+    new_agent_plugins    = true
+    suspicious_files     = true
+    config_changes       = false
+    device_inactive      = true
+    new_agent_hooks      = true
+    agent_config_changes = true
   }
 
   # Additional destinations, each receiving only its own events, on top of
@@ -72,7 +76,7 @@ resource "stepsecurity_tenant_notification_settings" "this" {
       name                 = "AI tooling"
       type                 = "email"
       target               = "ai-platform@example.com"
-      developer_mdm_events = ["new_ai_agents", "new_mcp_servers", "new_agent_skills"]
+      developer_mdm_events = ["new_ai_agents", "new_mcp_servers", "new_agent_skills", "new_agent_hooks", "agent_config_changes"]
     },
   ]
 }
@@ -142,7 +146,11 @@ import {
 
 Optional:
 
+- `agent_config_changes` (Boolean) Notify when Dev Machine Guard detects an AI agent configuration change on the device fleet: a hook or command setting changed, a command setting added, approvals or the sandbox turned off, a broad allow rule added, a managed key removed, or a traffic override changed. Hook removals are not notified.
 - `config_changes` (Boolean) Notify when Dev Machine Guard detects a package manager configuration change on the device fleet.
+- `device_inactive` (Boolean) Notify when a Dev Machine Guard device stops sending telemetry for longer than the tenant's inactive threshold.
+- `new_agent_hooks` (Boolean) Notify when Dev Machine Guard discovers a new AI agent hook on the device fleet.
+- `new_agent_plugins` (Boolean) Notify when Dev Machine Guard discovers a new agent plugin on the device fleet.
 - `new_agent_skills` (Boolean) Notify when Dev Machine Guard discovers a new agent skill on the device fleet.
 - `new_ai_agents` (Boolean) Notify when Dev Machine Guard discovers a new AI agent on the device fleet.
 - `new_ide_extensions` (Boolean) Notify when Dev Machine Guard discovers a new IDE extension on the device fleet.

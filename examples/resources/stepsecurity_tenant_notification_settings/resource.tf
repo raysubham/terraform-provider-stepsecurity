@@ -28,13 +28,17 @@ resource "stepsecurity_tenant_notification_settings" "this" {
   }
 
   developer_mdm = {
-    new_ides           = true
-    new_ide_extensions = true
-    new_ai_agents      = true
-    new_mcp_servers    = true
-    new_agent_skills   = false
-    suspicious_files   = true
-    config_changes     = false
+    new_ides             = true
+    new_ide_extensions   = true
+    new_ai_agents        = true
+    new_mcp_servers      = true
+    new_agent_skills     = false
+    new_agent_plugins    = true
+    suspicious_files     = true
+    config_changes       = false
+    device_inactive      = true
+    new_agent_hooks      = true
+    agent_config_changes = true
   }
 
   # Additional destinations, each receiving only its own events, on top of
@@ -51,7 +55,7 @@ resource "stepsecurity_tenant_notification_settings" "this" {
       name                 = "AI tooling"
       type                 = "email"
       target               = "ai-platform@example.com"
-      developer_mdm_events = ["new_ai_agents", "new_mcp_servers", "new_agent_skills"]
+      developer_mdm_events = ["new_ai_agents", "new_mcp_servers", "new_agent_skills", "new_agent_hooks", "agent_config_changes"]
     },
   ]
 }

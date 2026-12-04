@@ -235,6 +235,81 @@ resource "stepsecurity_tenant_notification_settings" "test" {
 	)
 }
 
+// TestAccTenantNotificationSettingsAgentEvents enables the agent plugin,
+// inactive device, agent hook and agent configuration events, on the tenant and
+// on a profile. The API receives each under its own key, and the empty plan
+// after apply shows each one reads back into state.
+func TestAccTenantNotificationSettingsAgentEvents(t *testing.T) {
+	backend := &fakeTenantNotificationsBackend{}
+
+	testAccTenantNotificationSettings(t, backend, resource.TestStep{
+		Config: `
+resource "stepsecurity_tenant_notification_settings" "test" {
+  notification_channels = {
+    email = "security@example.com"
+  }
+
+  threat_intel = {
+    enabled = false
+  }
+
+  developer_mdm = {
+    new_agent_plugins    = true
+    device_inactive      = true
+    new_agent_hooks      = true
+    agent_config_changes = true
+  }
+
+  notification_profiles = [
+    {
+      name                 = "AI agents"
+      type                 = "email"
+      target               = "ai-platform@example.com"
+      developer_mdm_events = ["agent_config_changes"]
+    },
+  ]
+}
+`,
+		Check: resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.new_agent_plugins", "true"),
+			resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.device_inactive", "true"),
+			resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.new_agent_hooks", "true"),
+			resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.agent_config_changes", "true"),
+			resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.new_ides", "false"),
+			resource.TestCheckResourceAttr(tenantProfilesResource, "notification_profiles.0.developer_mdm_events.#", "1"),
+			resource.TestCheckTypeSetElemAttr(tenantProfilesResource, "notification_profiles.0.developer_mdm_events.*", "agent_config_changes"),
+			func(*terraform.State) error {
+				backend.mu.Lock()
+				defer backend.mu.Unlock()
+
+				stored := string(backend.stored.DeveloperMDM)
+				for _, want := range []string{
+					`"new_agent_plugins":{"enabled":true}`,
+					`"device_inactive":{"enabled":true}`,
+					`"new_agent_hooks":{"enabled":true}`,
+					`"agent_config_changes":{"enabled":true}`,
+					`"new_ides":{"enabled":false}`,
+				} {
+					if !strings.Contains(stored, want) {
+						return fmt.Errorf("API developer_mdm options %s are missing %s", stored, want)
+					}
+				}
+
+				if len(backend.stored.NotificationChannels) != 1 {
+					return fmt.Errorf("API holds %d profiles, want 1", len(backend.stored.NotificationChannels))
+				}
+				profile, _ := json.Marshal(backend.stored.NotificationChannels[0])
+				for _, want := range []string{`"agent_config_changes":{"enabled":true}`, `"new_agent_hooks":{"enabled":false}`} {
+					if !strings.Contains(string(profile), want) {
+						return fmt.Errorf("API profile %s is missing %s", profile, want)
+					}
+				}
+				return nil
+			},
+		),
+	})
+}
+
 // TestAccTenantNotificationSettingsDisabledLevelIsStable pins the one attribute
 // the API does not persist. With no subscription there is no level to read back,
 // so a configured level has to survive the refresh rather than snap to the

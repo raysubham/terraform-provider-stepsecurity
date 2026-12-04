@@ -79,7 +79,11 @@ func TestTenantNotificationSettings_requestFromModel(t *testing.T) {
 	assert.False(t, request.DeveloperMDM.NewAIAgents.Enabled)
 	assert.False(t, request.DeveloperMDM.NewMCPServers.Enabled)
 	assert.False(t, request.DeveloperMDM.NewAgentSkills.Enabled)
+	assert.False(t, request.DeveloperMDM.NewAgentPlugins.Enabled)
 	assert.False(t, request.DeveloperMDM.ConfigChanges.Enabled)
+	assert.False(t, request.DeveloperMDM.DeviceInactive.Enabled)
+	assert.False(t, request.DeveloperMDM.NewAgentHooks.Enabled)
+	assert.False(t, request.DeveloperMDM.AgentConfigChanges.Enabled)
 }
 
 // TestTenantNotificationSettings_requestFromModel_EveryEventIsWired guards the
@@ -133,7 +137,11 @@ func TestTenantNotificationSettings_modelFromAPI(t *testing.T) {
 		SlackChannelID:          "C0123456789",
 		ThreatIntel:             stepsecurityapi.ThreatIntelOptionsForLevel(true, stepsecurityapi.ThreatIntelLevelAll),
 		DeveloperMDM: stepsecurityapi.DeveloperMDMNotificationOptions{
-			ConfigChanges: stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true},
+			ConfigChanges:      stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true},
+			NewAgentPlugins:    stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true},
+			DeviceInactive:     stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true},
+			NewAgentHooks:      stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true},
+			AgentConfigChanges: stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true},
 		},
 	}
 
@@ -154,6 +162,10 @@ func TestTenantNotificationSettings_modelFromAPI(t *testing.T) {
 
 	developerMDM := model.DeveloperMDM.Attributes()
 	assert.Equal(t, types.BoolValue(true), developerMDM["config_changes"])
+	assert.Equal(t, types.BoolValue(true), developerMDM["new_agent_plugins"])
+	assert.Equal(t, types.BoolValue(true), developerMDM["device_inactive"])
+	assert.Equal(t, types.BoolValue(true), developerMDM["new_agent_hooks"])
+	assert.Equal(t, types.BoolValue(true), developerMDM["agent_config_changes"])
 	assert.Equal(t, types.BoolValue(false), developerMDM["new_ides"])
 }
 

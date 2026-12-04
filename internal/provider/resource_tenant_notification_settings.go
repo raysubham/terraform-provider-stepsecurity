@@ -100,6 +100,14 @@ var tenantDeveloperMDMEvents = []tenantDeveloperMDMEvent{
 		},
 	},
 	{
+		name:        "new_agent_plugins",
+		description: "Notify when Dev Machine Guard discovers a new agent plugin on the device fleet.",
+		get:         func(o stepsecurityapi.DeveloperMDMNotificationOptions) bool { return o.NewAgentPlugins.Enabled },
+		set: func(o *stepsecurityapi.DeveloperMDMNotificationOptions, v bool) {
+			o.NewAgentPlugins.Enabled = v
+		},
+	},
+	{
 		name:        "suspicious_files",
 		description: "Notify when Dev Machine Guard detects a suspicious file on the device fleet.",
 		get:         func(o stepsecurityapi.DeveloperMDMNotificationOptions) bool { return o.SuspiciousFiles.Enabled },
@@ -113,6 +121,32 @@ var tenantDeveloperMDMEvents = []tenantDeveloperMDMEvent{
 		get:         func(o stepsecurityapi.DeveloperMDMNotificationOptions) bool { return o.ConfigChanges.Enabled },
 		set: func(o *stepsecurityapi.DeveloperMDMNotificationOptions, v bool) {
 			o.ConfigChanges.Enabled = v
+		},
+	},
+	{
+		name:        "device_inactive",
+		description: "Notify when a Dev Machine Guard device stops sending telemetry for longer than the tenant's inactive threshold.",
+		get:         func(o stepsecurityapi.DeveloperMDMNotificationOptions) bool { return o.DeviceInactive.Enabled },
+		set: func(o *stepsecurityapi.DeveloperMDMNotificationOptions, v bool) {
+			o.DeviceInactive.Enabled = v
+		},
+	},
+	{
+		name:        "new_agent_hooks",
+		description: "Notify when Dev Machine Guard discovers a new AI agent hook on the device fleet.",
+		get:         func(o stepsecurityapi.DeveloperMDMNotificationOptions) bool { return o.NewAgentHooks.Enabled },
+		set: func(o *stepsecurityapi.DeveloperMDMNotificationOptions, v bool) {
+			o.NewAgentHooks.Enabled = v
+		},
+	},
+	{
+		name: "agent_config_changes",
+		description: "Notify when Dev Machine Guard detects an AI agent configuration change on the device fleet: " +
+			"a hook or command setting changed, a command setting added, approvals or the sandbox turned off, " +
+			"a broad allow rule added, a managed key removed, or a traffic override changed. Hook removals are not notified.",
+		get: func(o stepsecurityapi.DeveloperMDMNotificationOptions) bool { return o.AgentConfigChanges.Enabled },
+		set: func(o *stepsecurityapi.DeveloperMDMNotificationOptions, v bool) {
+			o.AgentConfigChanges.Enabled = v
 		},
 	},
 }

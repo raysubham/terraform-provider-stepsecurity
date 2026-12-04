@@ -147,7 +147,11 @@ func TestGetTenantNotificationSettings(t *testing.T) {
 		},
 		"developer_mdm_notification_options": {
 			"new_ides": {"enabled": true},
-			"new_mcp_servers": {"enabled": true}
+			"new_mcp_servers": {"enabled": true},
+			"new_agent_plugins": {"enabled": true},
+			"device_inactive": {"enabled": true},
+			"new_agent_hooks": {"enabled": true},
+			"agent_config_changes": {"enabled": true}
 		}
 	}`
 
@@ -173,6 +177,10 @@ func TestGetTenantNotificationSettings(t *testing.T) {
 	assert.Equal(t, ThreatIntelLevelName, settings.ThreatIntel.Level())
 	assert.True(t, settings.DeveloperMDM.NewIDEs.Enabled)
 	assert.True(t, settings.DeveloperMDM.NewMCPServers.Enabled)
+	assert.True(t, settings.DeveloperMDM.NewAgentPlugins.Enabled)
+	assert.True(t, settings.DeveloperMDM.DeviceInactive.Enabled)
+	assert.True(t, settings.DeveloperMDM.NewAgentHooks.Enabled)
+	assert.True(t, settings.DeveloperMDM.AgentConfigChanges.Enabled)
 	assert.False(t, settings.DeveloperMDM.ConfigChanges.Enabled)
 
 	// The response carries a Slack bot token; the settings type must have no

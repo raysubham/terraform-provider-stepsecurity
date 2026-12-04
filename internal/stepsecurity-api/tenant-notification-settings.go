@@ -132,13 +132,17 @@ type DeveloperMDMEventSubscription struct {
 // subscription: one entry per notifiable event type. The events are independent
 // of each other and every one defaults to off.
 type DeveloperMDMNotificationOptions struct {
-	NewIDEs          DeveloperMDMEventSubscription `json:"new_ides"`
-	NewIDEExtensions DeveloperMDMEventSubscription `json:"new_ide_extensions"`
-	NewAIAgents      DeveloperMDMEventSubscription `json:"new_ai_agents"`
-	NewMCPServers    DeveloperMDMEventSubscription `json:"new_mcp_servers"`
-	NewAgentSkills   DeveloperMDMEventSubscription `json:"new_agent_skills"`
-	SuspiciousFiles  DeveloperMDMEventSubscription `json:"suspicious_files"`
-	ConfigChanges    DeveloperMDMEventSubscription `json:"config_changes"`
+	NewIDEs            DeveloperMDMEventSubscription `json:"new_ides"`
+	NewIDEExtensions   DeveloperMDMEventSubscription `json:"new_ide_extensions"`
+	NewAIAgents        DeveloperMDMEventSubscription `json:"new_ai_agents"`
+	NewMCPServers      DeveloperMDMEventSubscription `json:"new_mcp_servers"`
+	NewAgentSkills     DeveloperMDMEventSubscription `json:"new_agent_skills"`
+	NewAgentPlugins    DeveloperMDMEventSubscription `json:"new_agent_plugins"`
+	SuspiciousFiles    DeveloperMDMEventSubscription `json:"suspicious_files"`
+	ConfigChanges      DeveloperMDMEventSubscription `json:"config_changes"`
+	DeviceInactive     DeveloperMDMEventSubscription `json:"device_inactive"`
+	NewAgentHooks      DeveloperMDMEventSubscription `json:"new_agent_hooks"`
+	AgentConfigChanges DeveloperMDMEventSubscription `json:"agent_config_changes"`
 }
 
 func (c *APIClient) tenantNotificationsPath() string {
