@@ -35,6 +35,10 @@ resource "stepsecurity_tenant_notification_settings" "this" {
     new_agent_skills   = false
     suspicious_files   = true
     config_changes     = false
+
+    # Only high and medium confidence detections notify. Omit to notify on
+    # every level.
+    suspicious_files_confidence_levels = ["high", "medium"]
   }
 
   # Additional destinations, each receiving only its own events, on top of
@@ -69,8 +73,9 @@ resource "stepsecurity_tenant_notification_settings" "dev_machine_guard_only" {
   }
 
   developer_mdm = {
-    suspicious_files = true
-    config_changes   = true
+    suspicious_files                   = true
+    suspicious_files_confidence_levels = ["high"]
+    config_changes                     = true
   }
 }
 

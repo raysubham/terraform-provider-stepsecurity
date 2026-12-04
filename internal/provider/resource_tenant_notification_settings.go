@@ -118,12 +118,14 @@ var tenantDeveloperMDMEvents = []tenantDeveloperMDMEvent{
 }
 
 // tenantDeveloperMDMAttrTypes defines the types for the developer_mdm nested
-// object, one bool per event in tenantDeveloperMDMEvents.
+// object: one bool per event in tenantDeveloperMDMEvents, plus the suspicious
+// file confidence levels.
 var tenantDeveloperMDMAttrTypes = func() map[string]attr.Type {
-	attrTypes := make(map[string]attr.Type, len(tenantDeveloperMDMEvents))
+	attrTypes := make(map[string]attr.Type, len(tenantDeveloperMDMEvents)+1)
 	for _, event := range tenantDeveloperMDMEvents {
 		attrTypes[event.name] = types.BoolType
 	}
+	attrTypes[suspiciousFilesConfidenceLevelsAttr] = types.SetType{ElemType: types.StringType}
 	return attrTypes
 }()
 
@@ -160,7 +162,7 @@ func (r *tenantNotificationSettingsResource) Metadata(_ context.Context, req res
 }
 
 func (r *tenantNotificationSettingsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	developerMDMAttributes := make(map[string]schema.Attribute, len(tenantDeveloperMDMEvents))
+	developerMDMAttributes := make(map[string]schema.Attribute, len(tenantDeveloperMDMEvents)+1)
 	for _, event := range tenantDeveloperMDMEvents {
 		developerMDMAttributes[event.name] = schema.BoolAttribute{
 			Optional:            true,
@@ -169,6 +171,7 @@ func (r *tenantNotificationSettingsResource) Schema(_ context.Context, _ resourc
 			MarkdownDescription: event.description,
 		}
 	}
+	developerMDMAttributes[suspiciousFilesConfidenceLevelsAttr] = suspiciousFilesConfidenceLevelsAttribute()
 
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages the tenant-wide notification settings in StepSecurity: the shared delivery channels " +
@@ -493,6 +496,9 @@ func requestFromModel(ctx context.Context, model *tenantNotificationSettingsMode
 	for _, event := range tenantDeveloperMDMEvents {
 		event.set(&request.DeveloperMDM, boolAttribute(developerMDMAttrs, event.name))
 	}
+	if levels, ok := developerMDMAttrs[suspiciousFilesConfidenceLevelsAttr].(types.Set); ok {
+		request.DeveloperMDM.SuspiciousFiles.ConfidenceLevels = profileSetStrings(ctx, levels, diags)
+	}
 
 	request.NotificationProfiles = tenantProfilesToAPI(ctx, model.NotificationProfiles, diags)
 
@@ -523,10 +529,11 @@ func modelFromAPI(settings *stepsecurityapi.TenantNotificationSettings, priorLev
 	})
 	diags.Append(threatIntelDiags...)
 
-	developerMDMValues := make(map[string]attr.Value, len(tenantDeveloperMDMEvents))
+	developerMDMValues := make(map[string]attr.Value, len(tenantDeveloperMDMEvents)+1)
 	for _, event := range tenantDeveloperMDMEvents {
 		developerMDMValues[event.name] = types.BoolValue(event.get(settings.DeveloperMDM))
 	}
+	developerMDMValues[suspiciousFilesConfidenceLevelsAttr] = confidenceLevelsFromAPI(settings.DeveloperMDM.SuspiciousFiles.ConfidenceLevels, diags)
 	developerMDMObj, developerMDMDiags := types.ObjectValue(tenantDeveloperMDMAttrTypes, developerMDMValues)
 	diags.Append(developerMDMDiags...)
 

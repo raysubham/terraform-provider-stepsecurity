@@ -120,12 +120,14 @@ func ThreatIntelOptionsForLevel(enabled bool, level string) ThreatIntelNotificat
 	}
 }
 
-// DeveloperMDMEventSubscription wraps one event's on/off state. The backend
-// models it as an object rather than a bare bool to leave room for per-event
-// options, so the wire shape is preserved here even though "enabled" is
-// currently the only field.
+// DeveloperMDMEventSubscription is one event's subscription: whether it is on,
+// plus the options that apply to that event only.
 type DeveloperMDMEventSubscription struct {
 	Enabled bool `json:"enabled"`
+	// ConfidenceLevels narrows a suspicious_files subscription to detections of
+	// these confidences ("high", "medium", "low"). Empty means every level. The
+	// backend ignores it on every other event.
+	ConfidenceLevels []string `json:"confidence_levels,omitempty"`
 }
 
 // DeveloperMDMNotificationOptions is the tenant's Dev Machine Guard

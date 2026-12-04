@@ -112,12 +112,13 @@ var orgProfileAttrTypes = map[string]attr.Type{
 }
 
 var tenantProfileAttrTypes = map[string]attr.Type{
-	"id":                   types.StringType,
-	"name":                 types.StringType,
-	"type":                 types.StringType,
-	"target":               types.StringType,
-	"threat_intel_level":   types.StringType,
-	"developer_mdm_events": types.SetType{ElemType: types.StringType},
+	"id":                                types.StringType,
+	"name":                              types.StringType,
+	"type":                              types.StringType,
+	"target":                            types.StringType,
+	"threat_intel_level":                types.StringType,
+	"developer_mdm_events":              types.SetType{ElemType: types.StringType},
+	suspiciousFilesConfidenceLevelsAttr: types.SetType{ElemType: types.StringType},
 }
 
 type orgProfileModel struct {
@@ -130,12 +131,13 @@ type orgProfileModel struct {
 }
 
 type tenantProfileModel struct {
-	ID                 types.String `tfsdk:"id"`
-	Name               types.String `tfsdk:"name"`
-	Type               types.String `tfsdk:"type"`
-	Target             types.String `tfsdk:"target"`
-	ThreatIntelLevel   types.String `tfsdk:"threat_intel_level"`
-	DeveloperMDMEvents types.Set    `tfsdk:"developer_mdm_events"`
+	ID                              types.String `tfsdk:"id"`
+	Name                            types.String `tfsdk:"name"`
+	Type                            types.String `tfsdk:"type"`
+	Target                          types.String `tfsdk:"target"`
+	ThreatIntelLevel                types.String `tfsdk:"threat_intel_level"`
+	DeveloperMDMEvents              types.Set    `tfsdk:"developer_mdm_events"`
+	SuspiciousFilesConfidenceLevels types.Set    `tfsdk:"suspicious_files_confidence_levels"`
 }
 
 // profileBaseAttributes are the attributes every notification profile has.
@@ -184,6 +186,44 @@ func eventSetAttribute(description string, names []string) schema.SetAttribute {
 	}
 }
 
+// suspiciousFilesConfidenceLevelsAttr narrows suspicious file notifications by
+// detection confidence, on the tenant's developer_mdm and on each tenant
+// profile.
+const suspiciousFilesConfidenceLevelsAttr = "suspicious_files_confidence_levels"
+
+var suspiciousFileConfidenceLevels = []string{"high", "medium", "low"}
+
+// suspiciousFilesConfidenceLevelsAttribute has no default: null means every
+// level, which the API stores as an empty list. An empty set is rejected
+// because it would read back as null and never settle.
+func suspiciousFilesConfidenceLevelsAttribute() schema.SetAttribute {
+	return schema.SetAttribute{
+		ElementType: types.StringType,
+		Optional:    true,
+		MarkdownDescription: "Detection confidence levels that send a suspicious file notification: `high`, `medium`, " +
+			"`low`. Not set means every level. Ignored when suspicious file notifications are off.",
+		Validators: []validator.Set{
+			setvalidator.SizeAtLeast(1),
+			setvalidator.ValueStringsAre(stringvalidator.OneOf(suspiciousFileConfidenceLevels...)),
+		},
+	}
+}
+
+// confidenceLevelsFromAPI reads the API's levels, with an empty or absent list
+// as null so that a configuration without the attribute shows no change.
+func confidenceLevelsFromAPI(levels []string, diags *diag.Diagnostics) types.Set {
+	if len(levels) == 0 {
+		return types.SetNull(types.StringType)
+	}
+	values := make([]attr.Value, len(levels))
+	for i, level := range levels {
+		values[i] = types.StringValue(level)
+	}
+	set, setDiags := types.SetValue(types.StringType, values)
+	diags.Append(setDiags...)
+	return set
+}
+
 func profilesAttribute(description string, attributes map[string]schema.Attribute) schema.ListNestedAttribute {
 	return schema.ListNestedAttribute{
 		Optional:            true,
@@ -223,6 +263,7 @@ func tenantProfilesSchemaAttribute() schema.ListNestedAttribute {
 		"Dev Machine Guard events this profile receives, named as in `developer_mdm`.",
 		tenantProfileDeveloperMDMEventNames(),
 	)
+	attributes[suspiciousFilesConfidenceLevelsAttr] = suspiciousFilesConfidenceLevelsAttribute()
 	return profilesAttribute(
 		"Additional notification destinations, each receiving only its own Threat Intel and Dev Machine Guard "+
 			"events, on top of `notification_channels`. At most 20. Omit to leave the tenant's current profiles "+
@@ -407,6 +448,7 @@ func tenantProfilesToAPI(ctx context.Context, list types.List, diags *diag.Diagn
 		for _, event := range tenantDeveloperMDMEvents {
 			event.set(&profile.DeveloperMDM, subscribed[event.name])
 		}
+		profile.DeveloperMDM.SuspiciousFiles.ConfidenceLevels = profileSetStrings(ctx, m.SuspiciousFilesConfidenceLevels, diags)
 		profiles = append(profiles, profile)
 	}
 	return &profiles
@@ -430,12 +472,13 @@ func tenantProfilesFromAPI(profiles *[]stepsecurityapi.TenantNotificationProfile
 			diags.Append(setDiags...)
 
 			obj, objDiags := types.ObjectValue(tenantProfileAttrTypes, map[string]attr.Value{
-				"id":                   types.StringValue(p.ID),
-				"name":                 types.StringValue(p.Name),
-				"type":                 types.StringValue(p.Type),
-				"target":               types.StringValue(p.Target),
-				"threat_intel_level":   types.StringValue(level),
-				"developer_mdm_events": eventSet,
+				"id":                                types.StringValue(p.ID),
+				"name":                              types.StringValue(p.Name),
+				"type":                              types.StringValue(p.Type),
+				"target":                            types.StringValue(p.Target),
+				"threat_intel_level":                types.StringValue(level),
+				"developer_mdm_events":              eventSet,
+				suspiciousFilesConfidenceLevelsAttr: confidenceLevelsFromAPI(p.DeveloperMDM.SuspiciousFiles.ConfidenceLevels, diags),
 			})
 			diags.Append(objDiags...)
 			elements = append(elements, obj)
