@@ -128,9 +128,9 @@ resource "stepsecurity_github_policy_store" "secure-registry-custom" {
 }
 
 # Base policy: endpoints shared by several policies.
-# create_before_destroy lets a later apply remove this policy together with the
-# references to it; without it Terraform deletes the base before it updates the
-# policies that use it, and the API refuses to delete a base that is in use.
+# To remove a base policy later, use two applies: first remove the references to
+# it (base_policies of the policies that use it) and apply, then remove the base
+# policy and apply. The API refuses to delete a base that is still in use.
 resource "stepsecurity_github_policy_store" "base" {
   owner         = "test-organization"
   policy_name   = "base-policy"
@@ -139,10 +139,6 @@ resource "stepsecurity_github_policy_store" "base" {
     "github.com:443",
     "api.github.com:443",
   ]
-
-  lifecycle {
-    create_before_destroy = true
-  }
 }
 
 # Policy that adds the endpoints of the base policy to its own.

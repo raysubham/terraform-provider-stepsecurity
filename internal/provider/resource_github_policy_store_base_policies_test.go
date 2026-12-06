@@ -201,13 +201,21 @@ func TestGithubPolicyStoreResource_ValidateConfig_BasePolicyCannotBeItself(t *te
 		name          string
 		policyName    types.String
 		basePolicies  types.Set
-		expectedError bool
+		expectedError string
 	}{
 		{name: "other_policies", policyName: types.StringValue("app"), basePolicies: basePolicySet("base-a", "base-b")},
 		{name: "no_bases", policyName: types.StringValue("app"), basePolicies: types.SetNull(types.StringType)},
-		{name: "itself", policyName: types.StringValue("app"), basePolicies: basePolicySet("base-a", "app"), expectedError: true},
+		{name: "itself", policyName: types.StringValue("app"), basePolicies: basePolicySet("base-a", "app"), expectedError: "cannot name itself as a base"},
 		{name: "unknown_policy_name", policyName: types.StringUnknown(), basePolicies: basePolicySet("app")},
 		{name: "unknown_bases", policyName: types.StringValue("app"), basePolicies: types.SetUnknown(types.StringType)},
+		{
+			name:       "null_base_name",
+			policyName: types.StringValue("app"),
+			basePolicies: types.SetValueMust(types.StringType, []attr.Value{
+				types.StringValue("base-a"), types.StringNull(),
+			}),
+			expectedError: "base_policies cannot contain null",
+		},
 		{
 			name:       "unknown_base_name",
 			policyName: types.StringValue("app"),
@@ -233,12 +241,12 @@ func TestGithubPolicyStoreResource_ValidateConfig_BasePolicyCannotBeItself(t *te
 				Config: tfsdk.Config{Raw: plan.Raw, Schema: policySchema},
 			}, resp)
 
-			if !tc.expectedError {
+			if tc.expectedError == "" {
 				assert.False(t, resp.Diagnostics.HasError(), "unexpected error: %v", resp.Diagnostics)
 				return
 			}
 			require.True(t, resp.Diagnostics.HasError(), "expected an error")
-			assert.Contains(t, diagnosticsText(resp.Diagnostics), "cannot name itself as a base")
+			assert.Contains(t, diagnosticsText(resp.Diagnostics), tc.expectedError)
 		})
 	}
 }
@@ -311,7 +319,7 @@ func TestGithubPolicyStoreResource_APIRejectionIsReadable(t *testing.T) {
 				r.Delete(ctx, resource.DeleteRequest{State: state}, resp)
 				return resp.Diagnostics
 			},
-			expected: `Failed to delete policy: The StepSecurity API rejected the request (HTTP 409): policy "app" is used as a base policy and cannot be deleted (used by: "team-a", "team-b")`,
+			expected: `Failed to delete policy: The StepSecurity API rejected the request (HTTP 409): policy "app" is used as a base policy and cannot be deleted (used by: "team-a", "team-b"). Remove it from base_policies of the listed policies first, in a separate apply.`,
 			absent:   "body:",
 		},
 		{

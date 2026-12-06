@@ -36,6 +36,11 @@ type fakeBasePolicyBackend struct {
 	policies map[string]*fakeStoredPolicy
 	// saves keeps the raw body of every save, per policy name, in order.
 	saves map[string][]map[string]json.RawMessage
+	// withoutBasePolicies makes the fake behave like an API from before base policies:
+	// base_policies is ignored on save and never returned.
+	withoutBasePolicies bool
+	// deletes counts the DELETE calls per policy name.
+	deletes map[string]int
 }
 
 type fakeStoredPolicy struct {
@@ -64,6 +69,7 @@ func newFakeBasePolicyBackend() *fakeBasePolicyBackend {
 	return &fakeBasePolicyBackend{
 		policies: map[string]*fakeStoredPolicy{},
 		saves:    map[string][]map[string]json.RawMessage{},
+		deletes:  map[string]int{},
 	}
 }
 
@@ -165,7 +171,7 @@ func (b *fakeBasePolicyBackend) ServeHTTP(w http.ResponseWriter, req *http.Reque
 		effective.DisableTelemetry = incoming.DisableTelemetry
 		effective.DisableSudo = incoming.DisableSudo
 		effective.DisableFileMonitoring = incoming.DisableFileMonitoring
-		if incoming.BasePolicies != nil {
+		if incoming.BasePolicies != nil && !b.withoutBasePolicies {
 			effective.BasePolicies = nil
 			if len(*incoming.BasePolicies) > 0 {
 				effective.BasePolicies = slices.Clone(*incoming.BasePolicies)
@@ -179,6 +185,7 @@ func (b *fakeBasePolicyBackend) ServeHTTP(w http.ResponseWriter, req *http.Reque
 		respond(http.StatusOK, map[string]any{"message": "policy saved successfully"})
 
 	case http.MethodDelete:
+		b.deletes[name]++
 		if users := b.usersOf(name); len(users) > 0 {
 			respond(http.StatusConflict, map[string]any{
 				"error":   fmt.Sprintf("policy %q is used as a base policy and cannot be deleted", name),
@@ -217,6 +224,12 @@ func (b *fakeBasePolicyBackend) put(p fakeStoredPolicy) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.policies[p.PolicyName] = &p
+}
+
+func (b *fakeBasePolicyBackend) deleteCalls(name string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.deletes[name]
 }
 
 func (b *fakeBasePolicyBackend) remove(name string) {
@@ -490,48 +503,11 @@ func TestAccPolicyStoreDuplicateBasePolicies(t *testing.T) {
 	)
 }
 
-// TestAccPolicyStoreRemoveBaseAndReferenceTogether: when a base policy and the reference
-// to it are dropped in one apply, Terraform deletes the base before it updates the policy
-// that used it, unless the base has create_before_destroy. With it, the dependant is
-// updated first and the delete goes through.
+// TestAccPolicyStoreRemoveBaseAndReferenceTogether pins what the docs describe: when a
+// base policy and the reference to it are dropped in one apply, Terraform deletes the base
+// before it updates the policy that used it, and the API refuses. Nothing is changed.
+// Removing the reference in one apply and the base in the next works.
 func TestAccPolicyStoreRemoveBaseAndReferenceTogether(t *testing.T) {
-	backend := newFakeBasePolicyBackend()
-
-	testAccPolicyStore(t, backend,
-		resource.TestStep{
-			Config: `
-resource "stepsecurity_github_policy_store" "base_a" {
-  owner             = "step-terraform-tests"
-  policy_name       = "base-a"
-  egress_policy     = "block"
-  allowed_endpoints = ["github.com:443"]
-
-  lifecycle {
-    create_before_destroy = true
-  }
-}
-` + policyStoreFixture("app", "app", "["+policyStoreBaseA+"]"),
-		},
-		resource.TestStep{
-			Config: policyStoreFixture("app", "app", ""),
-			Check: resource.ComposeAggregateTestCheckFunc(
-				backend.checkStoredBases("app"),
-				func(*terraform.State) error {
-					if _, exists := backend.bases("base-a"); exists {
-						return fmt.Errorf("base-a is still in the backend")
-					}
-					return nil
-				},
-			),
-		},
-	)
-}
-
-// TestAccPolicyStoreRemoveBaseAndReferenceTogetherWithoutCBD pins the other side of the
-// test above, which the docs describe: without create_before_destroy the API refuses the
-// delete, nothing is changed, and removing the reference first and the base in a second
-// apply works.
-func TestAccPolicyStoreRemoveBaseAndReferenceTogetherWithoutCBD(t *testing.T) {
 	backend := newFakeBasePolicyBackend()
 	base := policyStoreFixture("base_a", "base-a", "")
 
@@ -539,7 +515,7 @@ func TestAccPolicyStoreRemoveBaseAndReferenceTogetherWithoutCBD(t *testing.T) {
 		resource.TestStep{Config: base + policyStoreFixture("app", "app", "["+policyStoreBaseA+"]")},
 		resource.TestStep{
 			Config:      policyStoreFixture("app", "app", ""),
-			ExpectError: terraformErrorPattern(`(HTTP 409): policy "base-a" is used as a base policy and cannot be deleted (used by: "app")`),
+			ExpectError: terraformErrorPattern(`(HTTP 409): policy "base-a" is used as a base policy and cannot be deleted (used by: "app"). Remove it from base_policies of the listed policies first, in a separate apply.`),
 		},
 		resource.TestStep{
 			Config: base + policyStoreFixture("app", "app", ""),
@@ -566,19 +542,16 @@ func TestAccPolicyStoreValidation(t *testing.T) {
 		"more_than_three": {basePolicies: `["a", "b", "c", "d"]`, expected: "at most 3 elements"},
 		"empty_name":      {basePolicies: `["a", ""]`, expected: "must not be empty"},
 		"itself":          {basePolicies: `["app"]`, expected: `Policy "app" cannot name itself as a base.`},
+		"null_name":       {basePolicies: `["a", null]`, expected: "base_policies cannot contain null"},
 	}
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			backend := newFakeBasePolicyBackend()
-			testAccPolicyStore(t, backend, resource.TestStep{
+			testAccPolicyStore(t, newFakeBasePolicyBackend(), resource.TestStep{
 				Config:      policyStoreFixture("app", "app", tc.basePolicies),
 				PlanOnly:    true,
 				ExpectError: terraformErrorPattern(tc.expected),
 			})
-			if _, saved := backend.bases("app"); saved {
-				t.Error("the policy reached the backend although validation should have stopped it")
-			}
 		})
 	}
 }
@@ -614,7 +587,7 @@ func TestAccPolicyStoreBackendRejectionsAreReadable(t *testing.T) {
 				},
 				Config:      config,
 				Destroy:     true,
-				ExpectError: terraformErrorPattern(`The StepSecurity API rejected the request (HTTP 409): policy "base-a" is used as a base policy and cannot be deleted (used by: "console-made")`),
+				ExpectError: terraformErrorPattern(`The StepSecurity API rejected the request (HTTP 409): policy "base-a" is used as a base policy and cannot be deleted (used by: "console-made"). Remove it from base_policies of the listed policies first, in a separate apply.`),
 			},
 			// Let the test's own cleanup delete base-a.
 			resource.TestStep{
@@ -623,4 +596,93 @@ func TestAccPolicyStoreBackendRejectionsAreReadable(t *testing.T) {
 			},
 		)
 	})
+}
+
+// The tests below run against an API from before base policies: it ignores base_policies
+// on save and never returns it. The provider has to say so instead of reporting success.
+
+const basePoliciesNotStored = `The StepSecurity API did not store base_policies (planned: ["base-a"], stored: []). This StepSecurity backend may not support base policies yet.`
+
+func TestAccPolicyStoreOldBackendWithoutBasePolicies(t *testing.T) {
+	testCases := map[string]string{
+		"attribute_omitted": "",
+		"empty_list":        "[]",
+	}
+	for name, basePolicies := range testCases {
+		t.Run(name, func(t *testing.T) {
+			backend := newFakeBasePolicyBackend()
+			backend.withoutBasePolicies = true
+			config := policyStoreFixture("app", "app", basePolicies)
+			testAccPolicyStore(t, backend,
+				resource.TestStep{Config: config},
+				resource.TestStep{Config: config, ConfigPlanChecks: expectEmptyPlan()},
+			)
+		})
+	}
+}
+
+// TestAccPolicyStoreOldBackendCreateWithBases: the create fails with a clear error, and a
+// later apply never deletes the policy to recreate it.
+func TestAccPolicyStoreOldBackendCreateWithBases(t *testing.T) {
+	backend := newFakeBasePolicyBackend()
+	backend.withoutBasePolicies = true
+	base := policyStoreFixture("base_a", "base-a", "")
+	withBase := base + policyStoreFixture("app", "app", "["+policyStoreBaseA+"]")
+	withoutBase := base + policyStoreFixture("app", "app", "")
+
+	noDeleteOfApp := func(*terraform.State) error {
+		if n := backend.deleteCalls("app"); n != 0 {
+			return fmt.Errorf("policy app was deleted %d time(s)", n)
+		}
+		return nil
+	}
+
+	testAccPolicyStore(t, backend,
+		resource.TestStep{Config: withBase, ExpectError: terraformErrorPattern(basePoliciesNotStored)},
+		// Applying again fails the same way and does not replace the policy.
+		resource.TestStep{
+			Config: withBase,
+			ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction(policyStoreAppAddress, plancheck.ResourceActionCreate),
+			}},
+			ExpectError: terraformErrorPattern(basePoliciesNotStored),
+		},
+		// Without the bases the same policy applies cleanly.
+		resource.TestStep{
+			Config: withoutBase,
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(policyStoreAppAddress, "base_policies.#", "0"),
+				noDeleteOfApp,
+			),
+		},
+		resource.TestStep{Config: withoutBase, ConfigPlanChecks: expectEmptyPlan()},
+	)
+}
+
+// TestAccPolicyStoreOldBackendUpdateAddingBases: the update fails with a clear error and
+// state keeps what the API holds (no bases), so the change stays pending instead of being
+// recorded as done.
+func TestAccPolicyStoreOldBackendUpdateAddingBases(t *testing.T) {
+	backend := newFakeBasePolicyBackend()
+	backend.withoutBasePolicies = true
+	base := policyStoreFixture("base_a", "base-a", "")
+	withBase := base + policyStoreFixture("app", "app", "["+policyStoreBaseA+"]")
+	withoutBase := base + policyStoreFixture("app", "app", "")
+
+	testAccPolicyStore(t, backend,
+		resource.TestStep{Config: withoutBase},
+		resource.TestStep{
+			Config:           withBase,
+			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
+			ExpectError:      terraformErrorPattern(basePoliciesNotStored),
+		},
+		// Still pending: the same update is planned again.
+		resource.TestStep{
+			Config:           withBase,
+			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
+			ExpectError:      terraformErrorPattern(basePoliciesNotStored),
+		},
+		// State has no bases, so the config without bases is not a change.
+		resource.TestStep{Config: withoutBase, ConfigPlanChecks: expectEmptyPlan()},
+	)
 }
