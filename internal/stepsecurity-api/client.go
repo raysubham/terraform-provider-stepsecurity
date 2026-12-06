@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 )
 
 type Client interface {
@@ -119,6 +121,52 @@ type APIClient struct {
 	Customer   string
 }
 
+// APIError is a response the API answered with a non-success status.
+type APIError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("status: %d, body: %s", e.StatusCode, e.Body)
+}
+
+// Message returns the human-readable part of the response body: the body itself when it
+// is a JSON string, or the "error" / "message" field of a JSON object, followed by the
+// "used_by" names when the API lists them. Any other body is returned trimmed.
+func (e *APIError) Message() string {
+	body := strings.TrimSpace(e.Body)
+
+	var text string
+	if err := json.Unmarshal([]byte(body), &text); err == nil {
+		return text
+	}
+
+	var object struct {
+		Error   string   `json:"error"`
+		Message string   `json:"message"`
+		UsedBy  []string `json:"used_by"`
+	}
+	if err := json.Unmarshal([]byte(body), &object); err != nil {
+		return body
+	}
+	message := object.Error
+	if message == "" {
+		message = object.Message
+	}
+	if message == "" {
+		return body
+	}
+	if len(object.UsedBy) > 0 {
+		quoted := make([]string, len(object.UsedBy))
+		for i, name := range object.UsedBy {
+			quoted[i] = strconv.Quote(name)
+		}
+		message += " (used by: " + strings.Join(quoted, ", ") + ")"
+	}
+	return message
+}
+
 type HTTPRequestOpts func(req *http.Request)
 
 func WithHttpHeaders(headers map[string]string) HTTPRequestOpts {
@@ -164,7 +212,7 @@ func (c *APIClient) do(req *http.Request, opts ...HTTPRequestOpts) ([]byte, erro
 		return body, err
 	}
 
-	return nil, fmt.Errorf("status: %d, body: %s", res.StatusCode, body)
+	return nil, &APIError{StatusCode: res.StatusCode, Body: string(body)}
 }
 
 func (c *APIClient) get(ctx context.Context, URI string) ([]byte, error) {

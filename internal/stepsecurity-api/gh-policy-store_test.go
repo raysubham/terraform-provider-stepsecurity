@@ -3,6 +3,7 @@ package stepsecurityapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -121,4 +122,173 @@ func TestGetGitHubPolicyStorePolicySecureRegistry(t *testing.T) {
 		"enabled": true, "schema-version": float64(1),
 		"ecosystem-defaults": map[string]any{"cooldown": map[string]any{"days": float64(7)}},
 	}, policy.SecureRegistry)
+}
+
+// The backend leaves the stored base policies untouched when base_policies is absent or
+// null and removes them when it is []. The provider owns the field, so every save has to
+// carry it, and "no bases" has to go out as [].
+func TestCreateGitHubPolicyStorePolicy_AlwaysSendsBasePolicies(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		basePolicies []string
+		expected     string
+	}{
+		{name: "with_bases", basePolicies: []string{"base-a", "base-b"}, expected: `["base-a","base-b"]`},
+		{name: "nil_bases", basePolicies: nil, expected: `[]`},
+		{name: "empty_bases", basePolicies: []string{}, expected: `[]`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var sent map[string]json.RawMessage
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/v1/github/test-org/actions/policies/app", r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.NoError(t, json.Unmarshal(body, &sent))
+				_, _ = w.Write([]byte(`{"message":"policy saved successfully"}`))
+			}))
+			defer server.Close()
+
+			client := &APIClient{HTTPClient: server.Client(), BaseURL: server.URL, APIKey: "k"}
+			_, err := client.CreateGitHubPolicyStorePolicy(context.Background(), &GitHubPolicyStorePolicy{
+				Owner:            "test-org",
+				PolicyName:       "app",
+				EgressPolicy:     "block",
+				AllowedEndpoints: []string{"github.com:443"},
+				BasePolicies:     tc.basePolicies,
+			})
+			require.NoError(t, err)
+
+			raw, present := sent["base_policies"]
+			require.True(t, present, "base_policies must be in the request body")
+			assert.JSONEq(t, tc.expected, string(raw))
+		})
+	}
+}
+
+func TestGetGitHubPolicyStorePolicy_BasePolicies(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		body     string
+		expected []string
+	}{
+		{
+			name:     "with_bases",
+			body:     `{"owner":"test-org","policyName":"app","egress_policy":"block","allowed_endpoints":[],"base_policies":["base-a","base-b"]}`,
+			expected: []string{"base-a", "base-b"},
+		},
+		{
+			name:     "field_absent",
+			body:     `{"owner":"test-org","policyName":"app","egress_policy":"block","allowed_endpoints":[]}`,
+			expected: nil,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			client := &APIClient{HTTPClient: server.Client(), BaseURL: server.URL, APIKey: "k"}
+			policy, err := client.GetGitHubPolicyStorePolicy(context.Background(), "test-org", "app")
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, policy.BasePolicies)
+		})
+	}
+}
+
+// The policy store answers a rejected save with a JSON string and a rejected delete with
+// {"error": ..., "used_by": [...]}. Both have to be readable from the returned error.
+func TestGitHubPolicyStorePolicy_RejectionsAreAPIErrors(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name            string
+		status          int
+		body            string
+		call            func(c *APIClient) error
+		expectedMessage string
+		expectedError   string
+	}{
+		{
+			name:   "save_rejected_with_json_string",
+			status: http.StatusBadRequest,
+			body:   `"base policy \"missing\" does not exist"` + "\n",
+			call: func(c *APIClient) error {
+				_, err := c.CreateGitHubPolicyStorePolicy(context.Background(), &GitHubPolicyStorePolicy{Owner: "test-org", PolicyName: "app"})
+				return err
+			},
+			expectedMessage: `base policy "missing" does not exist`,
+			expectedError:   `failed to create config: status: 400, body: "base policy \"missing\" does not exist"` + "\n",
+		},
+		{
+			name:   "delete_rejected_with_used_by",
+			status: http.StatusConflict,
+			body:   `{"error":"policy \"base\" is used as a base policy and cannot be deleted","used_by":["app-a","app-b"]}`,
+			call: func(c *APIClient) error {
+				return c.DeleteGitHubPolicyStorePolicy(context.Background(), "test-org", "base")
+			},
+			expectedMessage: `policy "base" is used as a base policy and cannot be deleted (used by: "app-a", "app-b")`,
+			expectedError:   `failed to delete config: status: 409, body: {"error":"policy \"base\" is used as a base policy and cannot be deleted","used_by":["app-a","app-b"]}`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			err := tc.call(&APIClient{HTTPClient: server.Client(), BaseURL: server.URL, APIKey: "k"})
+			require.Error(t, err)
+
+			var apiErr *APIError
+			require.True(t, errors.As(err, &apiErr), "expected an *APIError in the chain, got %T: %v", err, err)
+			assert.Equal(t, tc.status, apiErr.StatusCode)
+			assert.Equal(t, tc.expectedMessage, apiErr.Message())
+			// The text other callers see (and match on) does not change.
+			assert.Equal(t, tc.expectedError, err.Error())
+		})
+	}
+}
+
+func TestAPIError_Message(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		body     string
+		expected string
+	}{
+		{name: "json_string", body: `"a policy can name at most 3 base policies"`, expected: "a policy can name at most 3 base policies"},
+		{name: "object_with_error", body: `{"error":"nope"}`, expected: "nope"},
+		{name: "object_with_message", body: `{"message":"conflict: cluster already attached"}`, expected: "conflict: cluster already attached"},
+		{name: "object_without_known_key", body: `{"detail":"x"}`, expected: `{"detail":"x"}`},
+		{name: "plain_text", body: "error: unable to save policy\n", expected: "error: unable to save policy"},
+		{name: "empty", body: "", expected: ""},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, (&APIError{StatusCode: 400, Body: tc.body}).Message())
+		})
+	}
 }

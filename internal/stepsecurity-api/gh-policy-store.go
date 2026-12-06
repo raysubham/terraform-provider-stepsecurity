@@ -35,6 +35,7 @@ type GitHubPolicyStorePolicy struct {
 	DisableSudo           bool               `json:"disable_sudo"`
 	DisableFileMonitoring bool               `json:"disable_file_monitoring"`
 	Lockdown              *LockdownConfig    `json:"lockdown,omitempty"`
+	BasePolicies          []string           `json:"base_policies,omitempty"`
 	Attachments           *PolicyAttachments `json:"attachments,omitempty"`
 	// SecureRegistry is the policy's secure_registry block, keyed as the
 	// workflow secure-registry input. GET returns it whole to API-key callers;
@@ -60,6 +61,7 @@ type policyStoreSaveRequest struct {
 	DisableSudo           bool            `json:"disable_sudo"`
 	DisableFileMonitoring bool            `json:"disable_file_monitoring"`
 	Lockdown              *LockdownConfig `json:"lockdown,omitempty"`
+	BasePolicies          []string        `json:"base_policies"` // no omitempty: the API clears the stored value only for []
 	SecureRegistry        json.RawMessage `json:"secure_registry,omitempty"`
 }
 
@@ -80,6 +82,13 @@ func (c *APIClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *G
 		return nil, fmt.Errorf("empty policy provided")
 	}
 
+	// The API leaves the stored base policies as they are when base_policies is absent
+	// or null and removes them only for [], and a nil slice would be sent as null.
+	basePolicies := policy.BasePolicies
+	if basePolicies == nil {
+		basePolicies = []string{}
+	}
+
 	// Attachments are managed by their own endpoint, so they are never sent.
 	req := policyStoreSaveRequest{
 		Owner:                 policy.Owner,
@@ -91,6 +100,7 @@ func (c *APIClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *G
 		DisableSudo:           policy.DisableSudo,
 		DisableFileMonitoring: policy.DisableFileMonitoring,
 		Lockdown:              policy.Lockdown,
+		BasePolicies:          basePolicies,
 	}
 	switch {
 	case policy.RemoveSecureRegistry:
