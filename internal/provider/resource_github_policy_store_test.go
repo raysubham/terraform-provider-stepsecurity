@@ -204,7 +204,7 @@ func TestGithubPolicyStoreResource_Schema(t *testing.T) {
 
 	// Test required attributes
 	expectedAttrs := []string{
-		"id", "owner", "policy_name", "egress_policy", "allowed_endpoints", "denied_endpoints",
+		"id", "owner", "policy_name", "egress_policy", "allowed_endpoints", "denied_endpoints", "base_policies",
 		"disable_telemetry", "disable_sudo", "disable_file_monitoring",
 	}
 	for _, attr := range expectedAttrs {
@@ -458,6 +458,7 @@ func TestGithubPolicyStoreResource_ValidateConfig(t *testing.T) {
 				EgressPolicy:          types.StringValue("block"),
 				AllowedEndpoints:      tc.allowedEndpoints,
 				DeniedEndpoints:       tc.deniedEndpoints,
+				BasePolicies:          types.SetNull(types.StringType),
 				DisableTelemetry:      types.BoolValue(false),
 				DisableSudo:           types.BoolValue(false),
 				DisableFileMonitoring: types.BoolValue(false),
@@ -567,6 +568,7 @@ func TestSuppressAllowedEndpointsDefaultWhenDeniedSetModifier_PlanModifyList(t *
 				EgressPolicy:          types.StringValue("audit"),
 				AllowedEndpoints:      tc.allowedEndpoints,
 				DeniedEndpoints:       tc.deniedEndpoints,
+				BasePolicies:          types.SetNull(types.StringType),
 				DisableTelemetry:      types.BoolValue(false),
 				DisableSudo:           types.BoolValue(false),
 				DisableFileMonitoring: types.BoolValue(false),

@@ -2,9 +2,15 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -15,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -97,6 +104,32 @@ func (r *githubPolicyStoreResource) Schema(_ context.Context, _ resource.SchemaR
 				),
 				Description: "Set of denied endpoints (hostnames only, e.g. 'evil.example.com'). Unlike allowed_endpoints, a port is not required and has no effect if included. This specifies endpoints to deny when egress policy is set to 'block' mode. Cannot be set together with allowed_endpoints.",
 			},
+			"base_policies": schema.SetAttribute{
+				ElementType: types.StringType,
+				Optional:    true,
+				Computed:    true,
+				Default: setdefault.StaticValue(
+					types.SetValueMust(
+						types.StringType,
+						[]attr.Value{},
+					),
+				),
+				Validators: []validator.Set{
+					setvalidator.SizeAtMost(maxBasePolicies),
+					setvalidator.ValueStringsAre(
+						stringvalidator.RegexMatches(regexp.MustCompile(`\S`), "must not be empty"),
+					),
+				},
+				Description: "Names of other policies of the same owner whose endpoints are added to this policy. " +
+					"At most 3. A base policy must be of the same list type as this policy (an allow list or a deny list), " +
+					"and bases go one level deep: a base policy cannot have base policies itself, and a policy that is used as a base cannot be given any. " +
+					"A policy that is used as a base cannot be deleted or switched between an allow list and a deny list. " +
+					"Reference the base as `stepsecurity_github_policy_store.<name>.policy_name` rather than typing its name, " +
+					"so that Terraform creates the base before the policies that use it and, on destroy, deletes it after them. " +
+					"To remove a base policy together with the references to it in a single apply, give the base policy `lifecycle { create_before_destroy = true }`; " +
+					"without it Terraform deletes the base first and the API refuses, in which case remove the references in one apply and the base policy in the next. " +
+					"Terraform manages the whole set: leaving this attribute out, or setting it to `[]`, removes every base policy from the policy.",
+			},
 			"disable_telemetry": schema.BoolAttribute{
 				Optional:    true,
 				Computed:    true,
@@ -149,6 +182,9 @@ func (r *githubPolicyStoreResource) Schema(_ context.Context, _ resource.SchemaR
 		},
 	}
 }
+
+// maxBasePolicies is the number of base policies the API accepts on one policy.
+const maxBasePolicies = 3
 
 // suppressAllowedEndpointsDefaultWhenDeniedSetModifier prevents allowed_endpoints
 // from resolving to its ["github.com:443"] default when the user configured
@@ -221,6 +257,7 @@ func (r *githubPolicyStoreResource) ValidateConfig(ctx context.Context, req reso
 	}
 
 	resp.Diagnostics.Append(validatePolicySecureRegistry(ctx, model.SecureRegistry)...)
+	validateBasePoliciesExcludeSelf(model, resp)
 
 	// Defer validation until both are fully known — avoids erroring on
 	// partially-unknown config (e.g. values derived from other resources).
@@ -246,6 +283,41 @@ func (r *githubPolicyStoreResource) ValidateConfig(ctx context.Context, req reso
 	}
 }
 
+// validateBasePoliciesExcludeSelf reports a policy that lists itself as a base. The other
+// base policy rules need the owner's other policies and are checked by the API.
+func validateBasePoliciesExcludeSelf(model githubPolicyStoreModel, resp *resource.ValidateConfigResponse) {
+	if model.PolicyName.IsNull() || model.PolicyName.IsUnknown() || model.BasePolicies.IsNull() || model.BasePolicies.IsUnknown() {
+		return
+	}
+	for _, element := range model.BasePolicies.Elements() {
+		name, ok := element.(types.String)
+		if !ok || name.IsNull() || name.IsUnknown() {
+			continue
+		}
+		if name.ValueString() == model.PolicyName.ValueString() {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("base_policies"),
+				"Invalid base policy",
+				fmt.Sprintf("Policy %q cannot name itself as a base.", name.ValueString()),
+			)
+			return
+		}
+	}
+}
+
+// policyStoreErrorDetail is the diagnostic text for a failed policy store call. When the
+// API refused the request (400 or 409, which is how it reports the base policy rules), the
+// text is the API's own message; anything else keeps the full error.
+func policyStoreErrorDetail(action string, err error) string {
+	var apiErr *stepsecurityapi.APIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusConflict) {
+		if message := apiErr.Message(); message != "" {
+			return fmt.Sprintf("The StepSecurity API rejected the request (HTTP %d): %s", apiErr.StatusCode, message)
+		}
+	}
+	return fmt.Sprintf("Error %s policy: %s", action, err)
+}
+
 type githubPolicyStoreModel struct {
 	ID                    types.String `tfsdk:"id"`
 	Owner                 types.String `tfsdk:"owner"`
@@ -253,6 +325,7 @@ type githubPolicyStoreModel struct {
 	EgressPolicy          types.String `tfsdk:"egress_policy"`
 	AllowedEndpoints      types.List   `tfsdk:"allowed_endpoints"`
 	DeniedEndpoints       types.Set    `tfsdk:"denied_endpoints"`
+	BasePolicies          types.Set    `tfsdk:"base_policies"`
 	DisableTelemetry      types.Bool   `tfsdk:"disable_telemetry"`
 	DisableSudo           types.Bool   `tfsdk:"disable_sudo"`
 	DisableFileMonitoring types.Bool   `tfsdk:"disable_file_monitoring"`
@@ -354,7 +427,7 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 			return
 		}
 	}
-	if !r.save(ctx, policy, "Failed to create policy", "Error creating policy", &resp.Diagnostics) {
+	if !r.save(ctx, policy, "Failed to create policy", "creating", &resp.Diagnostics) {
 		return
 	}
 
@@ -449,7 +522,7 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 		// Terraform managed the block and it was removed from config.
 		policy.RemoveSecureRegistry = true
 	}
-	if !r.save(ctx, policy, "Failed to update policy", "Error updating policy", &resp.Diagnostics) {
+	if !r.save(ctx, policy, "Failed to update policy", "updating", &resp.Diagnostics) {
 		return
 	}
 
@@ -473,13 +546,13 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 
 // save saves the whole policy. A secure_registry block the API rejects is
 // reported on that attribute, and the API's warnings about it are passed on.
-func (r *githubPolicyStoreResource) save(ctx context.Context, policy *stepsecurityapi.GitHubPolicyStorePolicy, summary, detailPrefix string, diags *diag.Diagnostics) bool {
+func (r *githubPolicyStoreResource) save(ctx context.Context, policy *stepsecurityapi.GitHubPolicyStorePolicy, summary, action string, diags *diag.Diagnostics) bool {
 	warnings, err := r.client.CreateGitHubPolicyStorePolicy(ctx, policy)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid secure_registry") {
 			diags.AddAttributeError(path.Root("secure_registry"), "Invalid secure_registry", fmt.Sprintf("The API rejected the block: %s", err))
 		} else {
-			diags.AddError(summary, fmt.Sprintf("%s: %s", detailPrefix, err))
+			diags.AddError(summary, policyStoreErrorDetail(action, err))
 		}
 		return false
 	}
@@ -516,7 +589,7 @@ func (r *githubPolicyStoreResource) Delete(ctx context.Context, req resource.Del
 	if err := r.client.DeleteGitHubPolicyStorePolicy(ctx, state.Owner.ValueString(), state.PolicyName.ValueString()); err != nil {
 		resp.Diagnostics.AddError(
 			"Failed to delete policy",
-			fmt.Sprintf("Error deleting policy: %s", err),
+			policyStoreErrorDetail("deleting", err),
 		)
 		return
 	}
@@ -547,6 +620,16 @@ func (r *githubPolicyStoreResource) updateGitHubPolicyStorePolicyState(policy *s
 	state.DeniedEndpoints = types.SetValueMust(
 		types.StringType,
 		deniedEndpoints,
+	)
+	// A response without base_policies means the policy has none: an empty set, never
+	// null, to match the planned default.
+	basePolicies := make([]attr.Value, 0, len(policy.BasePolicies))
+	for _, name := range policy.BasePolicies {
+		basePolicies = append(basePolicies, types.StringValue(name))
+	}
+	state.BasePolicies = types.SetValueMust(
+		types.StringType,
+		basePolicies,
 	)
 	state.EgressPolicy = types.StringValue(policy.EgressPolicy)
 	state.DisableTelemetry = types.BoolValue(policy.DisableTelemetry)
@@ -598,6 +681,15 @@ func (r *githubPolicyStoreResource) getGitHubPolicyStorePolicy(ctx context.Conte
 		deniedEndpoints = append(deniedEndpoints, ep.(types.String).ValueString())
 	}
 
+	// Always a non-nil slice: the API removes the stored base policies only when it is
+	// sent [], and leaves them as they are when the field is missing. A set has no order,
+	// so the names are sorted to send the same request on every apply.
+	basePolicies := []string{}
+	for _, name := range plan.BasePolicies.Elements() {
+		basePolicies = append(basePolicies, name.(types.String).ValueString())
+	}
+	sort.Strings(basePolicies)
+
 	var lockdownConfig *stepsecurityapi.LockdownConfig
 	if !plan.Lockdown.IsNull() && !plan.Lockdown.IsUnknown() {
 		var lm lockdownConfigModel
@@ -630,5 +722,6 @@ func (r *githubPolicyStoreResource) getGitHubPolicyStorePolicy(ctx context.Conte
 		DisableSudo:           plan.DisableSudo.ValueBool(),
 		DisableFileMonitoring: plan.DisableFileMonitoring.ValueBool(),
 		Lockdown:              lockdownConfig,
+		BasePolicies:          basePolicies,
 	}
 }
