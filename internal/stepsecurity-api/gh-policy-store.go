@@ -26,16 +26,21 @@ type RepoResource struct {
 
 // Main policy struct with embedded policy details
 type GitHubPolicyStorePolicy struct {
-	Owner                 string             `json:"owner"`
-	PolicyName            string             `json:"policyName"`
-	AllowedEndpoints      []string           `json:"allowed_endpoints"`
-	DeniedEndpoints       []string           `json:"denied_endpoints,omitempty"`
-	EgressPolicy          string             `json:"egress_policy"`
-	DisableTelemetry      bool               `json:"disable_telemetry"`
-	DisableSudo           bool               `json:"disable_sudo"`
-	DisableFileMonitoring bool               `json:"disable_file_monitoring"`
-	Lockdown              *LockdownConfig    `json:"lockdown,omitempty"`
-	Attachments           *PolicyAttachments `json:"attachments,omitempty"`
+	Owner                 string          `json:"owner"`
+	PolicyName            string          `json:"policyName"`
+	AllowedEndpoints      []string        `json:"allowed_endpoints"`
+	DeniedEndpoints       []string        `json:"denied_endpoints,omitempty"`
+	EgressPolicy          string          `json:"egress_policy"`
+	DisableTelemetry      bool            `json:"disable_telemetry"`
+	DisableSudo           bool            `json:"disable_sudo"`
+	DisableFileMonitoring bool            `json:"disable_file_monitoring"`
+	Lockdown              *LockdownConfig `json:"lockdown,omitempty"`
+	BasePolicies          []string        `json:"base_policies,omitempty"`
+	// SetBasePolicies makes a save send BasePolicies, as [] when it is empty,
+	// which removes the stored ones. A save without it leaves the stored base
+	// policies untouched, because the API keeps them when the field is absent.
+	SetBasePolicies bool               `json:"-"`
+	Attachments     *PolicyAttachments `json:"attachments,omitempty"`
 	// SecureRegistry is the policy's secure_registry block, keyed as the
 	// workflow secure-registry input. GET returns it whole to API-key callers;
 	// nil when the policy has none.
@@ -49,7 +54,8 @@ type GitHubPolicyStorePolicy struct {
 
 // policyStoreSaveRequest is the body of a policy save. secure_registry is
 // raw so it can be absent (keep the stored block), null (remove it) or a
-// block (set it).
+// block (set it). base_policies is a pointer so it can be absent (keep the
+// stored base policies) or a list, where [] removes them.
 type policyStoreSaveRequest struct {
 	Owner                 string          `json:"owner"`
 	PolicyName            string          `json:"policyName"`
@@ -60,6 +66,7 @@ type policyStoreSaveRequest struct {
 	DisableSudo           bool            `json:"disable_sudo"`
 	DisableFileMonitoring bool            `json:"disable_file_monitoring"`
 	Lockdown              *LockdownConfig `json:"lockdown,omitempty"`
+	BasePolicies          *[]string       `json:"base_policies,omitempty"`
 	SecureRegistry        json.RawMessage `json:"secure_registry,omitempty"`
 }
 
@@ -91,6 +98,15 @@ func (c *APIClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *G
 		DisableSudo:           policy.DisableSudo,
 		DisableFileMonitoring: policy.DisableFileMonitoring,
 		Lockdown:              policy.Lockdown,
+	}
+	if policy.SetBasePolicies {
+		// The API removes the stored base policies only for [], and a nil slice
+		// would be sent as null, which it treats as absent.
+		basePolicies := policy.BasePolicies
+		if basePolicies == nil {
+			basePolicies = []string{}
+		}
+		req.BasePolicies = &basePolicies
 	}
 	switch {
 	case policy.RemoveSecureRegistry:

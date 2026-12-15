@@ -2,9 +2,16 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -15,6 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -97,6 +105,29 @@ func (r *githubPolicyStoreResource) Schema(_ context.Context, _ resource.SchemaR
 				),
 				Description: "Set of denied endpoints (hostnames only, e.g. 'evil.example.com'). Unlike allowed_endpoints, a port is not required and has no effect if included. This specifies endpoints to deny when egress policy is set to 'block' mode. Cannot be set together with allowed_endpoints.",
 			},
+			"base_policies": schema.SetAttribute{
+				ElementType: types.StringType,
+				Optional:    true,
+				Validators: []validator.Set{
+					setvalidator.SizeAtMost(maxBasePolicies),
+					setvalidator.ValueStringsAre(
+						stringvalidator.RegexMatches(regexp.MustCompile(`\S`), "must not be empty"),
+					),
+				},
+				Description: "Names of other policies of the same owner whose endpoints are added to this policy. " +
+					"At most 3. A base policy must be of the same list type as this policy (an allow list or a deny list), " +
+					"so a policy that uses a deny-list base must set `denied_endpoints` itself: without it `allowed_endpoints` takes its default and the policy is an allow list. " +
+					"Bases go one level deep: a base policy cannot have base policies itself, and a policy that is used as a base cannot be given any. " +
+					"A policy that is used as a base cannot be deleted or switched between an allow list and a deny list. " +
+					"Reference the base as `stepsecurity_github_policy_store.<name>.policy_name` rather than typing its name, " +
+					"so that Terraform creates the base before the policies that use it and, on destroy, deletes it after them. " +
+					"To remove a base policy, use two applies: first remove the references to it and apply, then remove the base policy and apply. " +
+					"Removing both in one apply fails, because Terraform deletes the base first and the API refuses to delete a base that is in use. " +
+					"Do not set `create_before_destroy` on this resource: a replace would then delete the policy it has just saved. " +
+					"While this attribute is left out, Terraform does not read or change the policy's base policies, so ones set outside Terraform (for example in the console) are kept. " +
+					"Once it is set, Terraform manages the whole set: setting it to `[]`, or removing the attribute again, removes every base policy from the policy. " +
+					"An imported policy that has base policies is managed from the import on.",
+			},
 			"disable_telemetry": schema.BoolAttribute{
 				Optional:    true,
 				Computed:    true,
@@ -149,6 +180,9 @@ func (r *githubPolicyStoreResource) Schema(_ context.Context, _ resource.SchemaR
 		},
 	}
 }
+
+// maxBasePolicies is the number of base policies the API accepts on one policy.
+const maxBasePolicies = 3
 
 // suppressAllowedEndpointsDefaultWhenDeniedSetModifier prevents allowed_endpoints
 // from resolving to its ["github.com:443"] default when the user configured
@@ -221,6 +255,7 @@ func (r *githubPolicyStoreResource) ValidateConfig(ctx context.Context, req reso
 	}
 
 	resp.Diagnostics.Append(validatePolicySecureRegistry(ctx, model.SecureRegistry)...)
+	validateBasePolicyNames(model, resp)
 
 	// Defer validation until both are fully known — avoids erroring on
 	// partially-unknown config (e.g. values derived from other resources).
@@ -246,6 +281,94 @@ func (r *githubPolicyStoreResource) ValidateConfig(ctx context.Context, req reso
 	}
 }
 
+// validateBasePolicyNames reports a null name and a policy that lists itself as a base. The other
+// base policy rules need the owner's other policies and are checked by the API.
+func validateBasePolicyNames(model githubPolicyStoreModel, resp *resource.ValidateConfigResponse) {
+	if model.PolicyName.IsNull() || model.PolicyName.IsUnknown() || model.BasePolicies.IsNull() || model.BasePolicies.IsUnknown() {
+		return
+	}
+	for _, element := range model.BasePolicies.Elements() {
+		name, ok := element.(types.String)
+		if ok && name.IsNull() {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("base_policies"),
+				"Invalid base policy",
+				"base_policies cannot contain null.",
+			)
+			return
+		}
+		if !ok || name.IsUnknown() {
+			continue
+		}
+		if name.ValueString() == model.PolicyName.ValueString() {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("base_policies"),
+				"Invalid base policy",
+				fmt.Sprintf("Policy %q cannot name itself as a base.", name.ValueString()),
+			)
+			return
+		}
+	}
+}
+
+// storedBasePolicies is the set of base policies the API returned for policy: an empty
+// set, never null, when it has none.
+func storedBasePolicies(policy *stepsecurityapi.GitHubPolicyStorePolicy) types.Set {
+	names := make([]attr.Value, 0, len(policy.BasePolicies))
+	for _, name := range policy.BasePolicies {
+		names = append(names, types.StringValue(name))
+	}
+	return types.SetValueMust(types.StringType, names)
+}
+
+// addBasePoliciesNotStoredError reports a save after which the API holds a different set
+// of base policies than the one that was sent. planned is null when the save did not
+// send base_policies, and then there is nothing to report. An API from before base
+// policies ignores the field and answers the save with success. It returns whether it
+// added the error.
+func addBasePoliciesNotStoredError(planned, stored types.Set, diags *diag.Diagnostics, note string) bool {
+	if planned.IsNull() || planned.IsUnknown() || planned.Equal(stored) {
+		return false
+	}
+	diags.AddAttributeError(
+		path.Root("base_policies"),
+		"Base policies were not stored",
+		fmt.Sprintf("The StepSecurity API did not store base_policies (planned: %s, stored: %s). "+
+			"This StepSecurity backend may not support base policies yet.%s",
+			basePolicyNamesText(planned), basePolicyNamesText(stored), note),
+	)
+	return true
+}
+
+// basePolicyNamesText renders a set of names as a sorted JSON-style list.
+func basePolicyNamesText(set types.Set) string {
+	names := []string{}
+	for _, element := range set.Elements() {
+		if name, ok := element.(types.String); ok {
+			names = append(names, strconv.Quote(name.ValueString()))
+		}
+	}
+	sort.Strings(names)
+	return "[" + strings.Join(names, ", ") + "]"
+}
+
+// policyStoreErrorDetail is the diagnostic text for a failed policy store call. When the
+// API refused the request (400 or 409, which is how it reports the base policy rules), the
+// text is the API's own message; anything else keeps the full error.
+func policyStoreErrorDetail(action string, err error) string {
+	var apiErr *stepsecurityapi.APIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusConflict) {
+		if message := apiErr.Message(); message != "" {
+			detail := fmt.Sprintf("The StepSecurity API rejected the request (HTTP %d): %s", apiErr.StatusCode, message)
+			if action == "deleting" && apiErr.StatusCode == http.StatusConflict {
+				detail += ". Remove it from base_policies of the listed policies first, in a separate apply."
+			}
+			return detail
+		}
+	}
+	return fmt.Sprintf("Error %s policy: %s", action, err)
+}
+
 type githubPolicyStoreModel struct {
 	ID                    types.String `tfsdk:"id"`
 	Owner                 types.String `tfsdk:"owner"`
@@ -253,6 +376,7 @@ type githubPolicyStoreModel struct {
 	EgressPolicy          types.String `tfsdk:"egress_policy"`
 	AllowedEndpoints      types.List   `tfsdk:"allowed_endpoints"`
 	DeniedEndpoints       types.Set    `tfsdk:"denied_endpoints"`
+	BasePolicies          types.Set    `tfsdk:"base_policies"`
 	DisableTelemetry      types.Bool   `tfsdk:"disable_telemetry"`
 	DisableSudo           types.Bool   `tfsdk:"disable_sudo"`
 	DisableFileMonitoring types.Bool   `tfsdk:"disable_file_monitoring"`
@@ -324,7 +448,7 @@ func (r *githubPolicyStoreResource) ImportState(ctx context.Context, req resourc
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("policy_name"), policyName)...)
 
 	// Read the rest of the state. An imported policy's secure_registry block
-	// is managed from then on.
+	// and base policies are managed from then on.
 	readResp := &resource.ReadResponse{State: resp.State}
 	r.read(ctx, resp.State, readResp, true)
 	resp.Diagnostics.Append(readResp.Diagnostics...)
@@ -354,7 +478,7 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 			return
 		}
 	}
-	if !r.save(ctx, policy, "Failed to create policy", "Error creating policy", &resp.Diagnostics) {
+	if !r.save(ctx, policy, "Failed to create policy", "creating", &resp.Diagnostics) {
 		return
 	}
 
@@ -368,8 +492,21 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 		return
 	}
 
-	// update the state
+	// update the state. base_policies stays as planned: null when the config leaves it
+	// out, and otherwise the set that was sent, which the check below compares with the
+	// one the API holds.
 	r.updateGitHubPolicyStorePolicyState(policy, &plan, !plan.SecureRegistry.IsNull())
+
+	// Terraform marks a resource as tainted when its create returns an error together
+	// with state, and would then delete and recreate the policy on the next apply. So when
+	// the base policies were not stored, no state is written: the policy stays in the API
+	// and the next apply saves it again (the save is an upsert) without deleting anything.
+	if addBasePoliciesNotStoredError(plan.BasePolicies, storedBasePolicies(policy), &resp.Diagnostics,
+		" The policy was saved without them and exists in StepSecurity, but it is not recorded in the Terraform state. "+
+			"The next apply saves it again. If you remove this resource from the configuration instead, "+
+			"delete the policy in StepSecurity yourself, because Terraform does not track it.") {
+		return
+	}
 
 	// Set state to fully populated data
 	diags := resp.State.Set(ctx, plan)
@@ -377,7 +514,6 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 	if resp.Diagnostics.HasError() {
 		return
 	}
-
 }
 
 // Read refreshes the Terraform state with the latest data.
@@ -387,7 +523,8 @@ func (r *githubPolicyStoreResource) Read(ctx context.Context, req resource.ReadR
 
 // read refreshes current into resp. The secure_registry block is refreshed
 // only while Terraform manages it (it is in state) or on import, so a block
-// saved outside Terraform never shows up as a change to remove.
+// saved outside Terraform never shows up as a change to remove. The same goes
+// for base_policies.
 func (r *githubPolicyStoreResource) read(ctx context.Context, current tfsdk.State, resp *resource.ReadResponse, importing bool) {
 	var state githubPolicyStoreModel
 	resp.Diagnostics.Append(current.Get(ctx, &state)...)
@@ -409,6 +546,11 @@ func (r *githubPolicyStoreResource) read(ctx context.Context, current tfsdk.Stat
 	if unmanaged := r.updateGitHubPolicyStorePolicyState(policy, &state, manageSecureRegistry); len(unmanaged) > 0 {
 		summary, detail := unmanagedSecureRegistryWarning(unmanaged)
 		resp.Diagnostics.AddAttributeWarning(path.Root("secure_registry"), summary, detail)
+	}
+	// An import takes over the base policies only when the policy has some, so
+	// importing a policy without them does not ask for base_policies = [] in config.
+	if !state.BasePolicies.IsNull() || (importing && len(policy.BasePolicies) > 0) {
+		state.BasePolicies = storedBasePolicies(policy)
 	}
 	// Set state to fully populated data
 	diags := resp.State.Set(ctx, state)
@@ -449,17 +591,34 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 		// Terraform managed the block and it was removed from config.
 		policy.RemoveSecureRegistry = true
 	}
-	if !r.save(ctx, policy, "Failed to update policy", "Error updating policy", &resp.Diagnostics) {
+	// sentBasePolicies is the set this save sends: the planned one, an empty one when
+	// Terraform managed base_policies and it was removed from config, and null (nothing
+	// is sent) when Terraform does not manage it.
+	sentBasePolicies := plan.BasePolicies
+	if plan.BasePolicies.IsNull() && !state.BasePolicies.IsNull() {
+		sentBasePolicies = types.SetValueMust(types.StringType, []attr.Value{})
+		policy.SetBasePolicies = true
+	}
+	if !r.save(ctx, policy, "Failed to update policy", "updating", &resp.Diagnostics) {
 		return
 	}
 
 	// get the policy and update state
-	if _, err := r.client.GetGitHubPolicyStorePolicy(ctx, plan.Owner.ValueString(), plan.PolicyName.ValueString()); err != nil {
+	saved, err := r.client.GetGitHubPolicyStorePolicy(ctx, plan.Owner.ValueString(), plan.PolicyName.ValueString())
+	if err != nil {
 		resp.Diagnostics.AddError(
 			"Failed to read policy after update",
 			fmt.Sprintf("Error reading policy after update: %s", err),
 		)
 		return
+	}
+
+	// When the API did not store the base policies that were sent, state keeps the value
+	// it had, so the change stays pending instead of being recorded as done.
+	stored := storedBasePolicies(saved)
+	notStored := !sentBasePolicies.IsNull() && !sentBasePolicies.Equal(stored)
+	if notStored {
+		plan.BasePolicies = state.BasePolicies
 	}
 
 	// Set state to fully populated data
@@ -468,18 +627,21 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if notStored {
+		addBasePoliciesNotStoredError(sentBasePolicies, stored, &resp.Diagnostics, "")
+	}
 
 }
 
 // save saves the whole policy. A secure_registry block the API rejects is
 // reported on that attribute, and the API's warnings about it are passed on.
-func (r *githubPolicyStoreResource) save(ctx context.Context, policy *stepsecurityapi.GitHubPolicyStorePolicy, summary, detailPrefix string, diags *diag.Diagnostics) bool {
+func (r *githubPolicyStoreResource) save(ctx context.Context, policy *stepsecurityapi.GitHubPolicyStorePolicy, summary, action string, diags *diag.Diagnostics) bool {
 	warnings, err := r.client.CreateGitHubPolicyStorePolicy(ctx, policy)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid secure_registry") {
 			diags.AddAttributeError(path.Root("secure_registry"), "Invalid secure_registry", fmt.Sprintf("The API rejected the block: %s", err))
 		} else {
-			diags.AddError(summary, fmt.Sprintf("%s: %s", detailPrefix, err))
+			diags.AddError(summary, policyStoreErrorDetail(action, err))
 		}
 		return false
 	}
@@ -516,7 +678,7 @@ func (r *githubPolicyStoreResource) Delete(ctx context.Context, req resource.Del
 	if err := r.client.DeleteGitHubPolicyStorePolicy(ctx, state.Owner.ValueString(), state.PolicyName.ValueString()); err != nil {
 		resp.Diagnostics.AddError(
 			"Failed to delete policy",
-			fmt.Sprintf("Error deleting policy: %s", err),
+			policyStoreErrorDetail("deleting", err),
 		)
 		return
 	}
@@ -548,6 +710,7 @@ func (r *githubPolicyStoreResource) updateGitHubPolicyStorePolicyState(policy *s
 		types.StringType,
 		deniedEndpoints,
 	)
+	// base_policies is left as it is: the callers copy it only while Terraform manages it.
 	state.EgressPolicy = types.StringValue(policy.EgressPolicy)
 	state.DisableTelemetry = types.BoolValue(policy.DisableTelemetry)
 	state.DisableSudo = types.BoolValue(policy.DisableSudo)
@@ -598,6 +761,15 @@ func (r *githubPolicyStoreResource) getGitHubPolicyStorePolicy(ctx context.Conte
 		deniedEndpoints = append(deniedEndpoints, ep.(types.String).ValueString())
 	}
 
+	// base_policies is sent only when the config sets it, so base policies set outside
+	// Terraform are kept while it is left out. A set has no order, so the names are
+	// sorted to send the same request on every apply.
+	basePolicies := []string{}
+	for _, name := range plan.BasePolicies.Elements() {
+		basePolicies = append(basePolicies, name.(types.String).ValueString())
+	}
+	sort.Strings(basePolicies)
+
 	var lockdownConfig *stepsecurityapi.LockdownConfig
 	if !plan.Lockdown.IsNull() && !plan.Lockdown.IsUnknown() {
 		var lm lockdownConfigModel
@@ -630,5 +802,7 @@ func (r *githubPolicyStoreResource) getGitHubPolicyStorePolicy(ctx context.Conte
 		DisableSudo:           plan.DisableSudo.ValueBool(),
 		DisableFileMonitoring: plan.DisableFileMonitoring.ValueBool(),
 		Lockdown:              lockdownConfig,
+		BasePolicies:          basePolicies,
+		SetBasePolicies:       !plan.BasePolicies.IsNull(),
 	}
 }

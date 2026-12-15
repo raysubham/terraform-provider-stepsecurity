@@ -127,6 +127,36 @@ resource "stepsecurity_github_policy_store" "secure-registry-custom" {
   }
 }
 
+# Base policy: endpoints shared by several policies.
+# To remove a base policy later, use two applies: first remove the references to
+# it (base_policies of the policies that use it) and apply, then remove the base
+# policy and apply. The API refuses to delete a base that is still in use.
+resource "stepsecurity_github_policy_store" "base" {
+  owner         = "test-organization"
+  policy_name   = "base-policy"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "github.com:443",
+    "api.github.com:443",
+  ]
+}
+
+# Policy that adds the endpoints of the base policy to its own.
+# Referencing the base through its resource (instead of typing "base-policy")
+# makes Terraform create the base first and, on destroy, delete it last.
+# Limits: at most 3 base policies, all under the same owner and of the same list
+# type as this policy (allow list or deny list), and one level deep (a base
+# policy cannot have base policies of its own).
+resource "stepsecurity_github_policy_store" "with-base" {
+  owner         = "test-organization"
+  policy_name   = "policy-with-base"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "registry.npmjs.org:443",
+  ]
+  base_policies = [stepsecurity_github_policy_store.base.policy_name]
+}
+
 # For importing existing github policy store policies to terraform state
 import {
   to = stepsecurity_github_policy_store.audit-policy

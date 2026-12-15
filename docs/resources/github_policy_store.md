@@ -142,6 +142,36 @@ resource "stepsecurity_github_policy_store" "secure-registry-custom" {
   }
 }
 
+# Base policy: endpoints shared by several policies.
+# To remove a base policy later, use two applies: first remove the references to
+# it (base_policies of the policies that use it) and apply, then remove the base
+# policy and apply. The API refuses to delete a base that is still in use.
+resource "stepsecurity_github_policy_store" "base" {
+  owner         = "test-organization"
+  policy_name   = "base-policy"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "github.com:443",
+    "api.github.com:443",
+  ]
+}
+
+# Policy that adds the endpoints of the base policy to its own.
+# Referencing the base through its resource (instead of typing "base-policy")
+# makes Terraform create the base first and, on destroy, delete it last.
+# Limits: at most 3 base policies, all under the same owner and of the same list
+# type as this policy (allow list or deny list), and one level deep (a base
+# policy cannot have base policies of its own).
+resource "stepsecurity_github_policy_store" "with-base" {
+  owner         = "test-organization"
+  policy_name   = "policy-with-base"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "registry.npmjs.org:443",
+  ]
+  base_policies = [stepsecurity_github_policy_store.base.policy_name]
+}
+
 # For importing existing github policy store policies to terraform state
 import {
   to = stepsecurity_github_policy_store.audit-policy
@@ -161,6 +191,7 @@ import {
 ### Optional
 
 - `allowed_endpoints` (List of String) List of allowed endpoints. This specifies list of enpoints to allow when egress policy is set to 'block' mode
+- `base_policies` (Set of String) Names of other policies of the same owner whose endpoints are added to this policy. At most 3. A base policy must be of the same list type as this policy (an allow list or a deny list), so a policy that uses a deny-list base must set `denied_endpoints` itself: without it `allowed_endpoints` takes its default and the policy is an allow list. Bases go one level deep: a base policy cannot have base policies itself, and a policy that is used as a base cannot be given any. A policy that is used as a base cannot be deleted or switched between an allow list and a deny list. Reference the base as `stepsecurity_github_policy_store.<name>.policy_name` rather than typing its name, so that Terraform creates the base before the policies that use it and, on destroy, deletes it after them. To remove a base policy, use two applies: first remove the references to it and apply, then remove the base policy and apply. Removing both in one apply fails, because Terraform deletes the base first and the API refuses to delete a base that is in use. Do not set `create_before_destroy` on this resource: a replace would then delete the policy it has just saved. While this attribute is left out, Terraform does not read or change the policy's base policies, so ones set outside Terraform (for example in the console) are kept. Once it is set, Terraform manages the whole set: setting it to `[]`, or removing the attribute again, removes every base policy from the policy. An imported policy that has base policies is managed from the import on.
 - `denied_endpoints` (Set of String) Set of denied endpoints (hostnames only, e.g. 'evil.example.com'). Unlike allowed_endpoints, a port is not required and has no effect if included. This specifies endpoints to deny when egress policy is set to 'block' mode. Cannot be set together with allowed_endpoints.
 - `disable_file_monitoring` (Boolean) This disables file monitoring
 - `disable_sudo` (Boolean) This disables sudo access for HardenRunner agent
