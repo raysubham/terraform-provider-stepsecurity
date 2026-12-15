@@ -84,6 +84,49 @@ resource "stepsecurity_github_policy_store" "lockdown-selective" {
   }
 }
 
+# Block policy that also turns on Secure Registry for the workflows it is
+# attached to, using the tenant's Secure Registry policy as it is.
+# Controls that are off in the tenant policy stay off for these workflows.
+resource "stepsecurity_github_policy_store" "secure-registry-tenant" {
+  owner         = "test-organization"
+  policy_name   = "secure-registry-tenant-policy"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "github.com:443",
+    "api.github.com:443",
+  ]
+
+  secure_registry = {
+    enabled = true
+    # ecosystems defaults to ["*"]: every ecosystem, including ones supported later.
+  }
+}
+
+# Secure Registry with its own settings. Each setting left out uses the
+# tenant's setting; each one set here applies to these workflows even if the
+# tenant has that control off.
+resource "stepsecurity_github_policy_store" "secure-registry-custom" {
+  owner         = "test-organization"
+  policy_name   = "secure-registry-custom-policy"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "github.com:443",
+    "api.github.com:443",
+  ]
+
+  secure_registry = {
+    enabled              = true
+    ecosystems           = ["npm"]
+    cooldown_days        = 7 # 0 to 30, 0 turns cooldown off
+    cooldown_exemptions  = ["@my-org/*", "left-pad@1.3.1"]
+    typosquatting        = true
+    compromised_packages = true
+    block_list           = true
+    # Leave block_list_patterns out to use the tenant's saved patterns.
+    block_list_patterns = ["bad-package@*"]
+  }
+}
+
 # For importing existing github policy store policies to terraform state
 import {
   to = stepsecurity_github_policy_store.audit-policy

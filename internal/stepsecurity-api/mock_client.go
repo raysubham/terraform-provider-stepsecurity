@@ -111,9 +111,12 @@ func (m *MockStepSecurityClient) GetSubscriptionStatus(ctx context.Context, owne
 	return args.Get(0).(*SubscriptionStatus), args.Error(1)
 }
 
-func (m *MockStepSecurityClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *GitHubPolicyStorePolicy) error {
+func (m *MockStepSecurityClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *GitHubPolicyStorePolicy) ([]string, error) {
 	args := m.Called(ctx, policy)
-	return args.Error(0)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]string), args.Error(1)
 }
 
 func (m *MockStepSecurityClient) GetGitHubPolicyStorePolicy(ctx context.Context, owner string, policyName string) (*GitHubPolicyStorePolicy, error) {

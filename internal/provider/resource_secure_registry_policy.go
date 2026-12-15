@@ -77,6 +77,22 @@ var goSettingsAttrTypes = map[string]attr.Type{
 	"proxy_checksum_db": types.BoolType,
 }
 
+// nugetSettingsAttrTypes defines the types for the nuget_settings nested object.
+var nugetSettingsAttrTypes = map[string]attr.Type{
+	"block_message_template": types.StringType,
+}
+
+// packagistSettingsAttrTypes defines the types for the packagist_settings nested object.
+var packagistSettingsAttrTypes = map[string]attr.Type{
+	"rewrite_dist_urls":      types.BoolType,
+	"keep_source":            types.BoolType,
+	"block_dev_versions":     types.BoolType,
+	"dev_version_exemptions": types.SetType{ElemType: types.StringType},
+}
+
+// secureRegistryRegistries are the registry identifiers the backend accepts.
+var secureRegistryRegistries = []string{"npm", "pypi", "maven", "nuget", "go", "ruby", "cargo", "packagist", "terraform"}
+
 // npmSettingsAttrTypes defines the types for the npm_settings nested object.
 var npmSettingsAttrTypes = map[string]attr.Type{
 	"rewrite_tarball_urls":            types.BoolType,
@@ -99,7 +115,9 @@ type secureRegistryPolicyResourceModel struct {
 	TyposquattingControl       types.Object `tfsdk:"typosquatting_control"`
 	CustomBlockListControl     types.Object `tfsdk:"custom_block_list_control"`
 	NpmSettings                types.Object `tfsdk:"npm_settings"`
+	NuGetSettings              types.Object `tfsdk:"nuget_settings"`
 	GoSettings                 types.Object `tfsdk:"go_settings"`
+	PackagistSettings          types.Object `tfsdk:"packagist_settings"`
 }
 
 type cooldownControlModel struct {
@@ -135,6 +153,17 @@ type goSettingsModel struct {
 	ProxyChecksumDB types.Bool `tfsdk:"proxy_checksum_db"`
 }
 
+type nugetSettingsModel struct {
+	BlockMessageTemplate types.String `tfsdk:"block_message_template"`
+}
+
+type packagistSettingsModel struct {
+	RewriteDistURLs      types.Bool `tfsdk:"rewrite_dist_urls"`
+	KeepSource           types.Bool `tfsdk:"keep_source"`
+	BlockDevVersions     types.Bool `tfsdk:"block_dev_versions"`
+	DevVersionExemptions types.Set  `tfsdk:"dev_version_exemptions"`
+}
+
 type npmSettingsModel struct {
 	RewriteTarballURLs           types.Bool   `tfsdk:"rewrite_tarball_urls"`
 	BlockMessageTemplate         types.String `tfsdk:"block_message_template"`
@@ -151,12 +180,12 @@ func (r *secureRegistryPolicyResource) Schema(_ context.Context, _ resource.Sche
 		Attributes: map[string]schema.Attribute{
 			"registry": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "The package registry to configure. Currently supported: `npm`, `pypi`, `maven`, `nuget`, `go`, `ruby`, `cargo`.",
+				MarkdownDescription: "The package registry to configure. Currently supported: `npm`, `pypi`, `maven`, `nuget`, `go`, `ruby`, `cargo`, `packagist` (Composer) and `terraform` (Terraform providers and modules from `registry.terraform.io`).",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
 				Validators: []validator.String{
-					stringvalidator.OneOf("npm", "pypi", "maven", "nuget", "go", "ruby", "cargo"),
+					stringvalidator.OneOf(secureRegistryRegistries...),
 				},
 			},
 			"cooldown_control": schema.SingleNestedAttribute{
@@ -179,11 +208,11 @@ func (r *secureRegistryPolicyResource) Schema(_ context.Context, _ resource.Sche
 					"exemption_list": schema.SetAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Packages exempt from the cooldown period. Supports exact names, version globs (`package@*`), and exact versions (`package@1.2.3`). For npm, scoped wildcards (`@scope/*`) are also supported. Order-insensitive — reordering entries produces no plan diff.",
+						MarkdownDescription: "Packages exempt from the cooldown period. Supports exact names, version globs (`package@*`), and exact versions (`package@1.2.3`). For npm, scoped wildcards (`@scope/*`) are also supported. For `terraform`, every entry must be `<address>@<version>` in lowercase without the `registry.terraform.io/` prefix: a provider is `namespace/type` (`hashicorp/aws@*`), a module `namespace/name/system` (`terraform-aws-modules/vpc/aws@5.*`), and `*` may stand for a segment (`hashicorp/*@*`). Any other form raises a plan-time error. Order-insensitive — reordering entries produces no plan diff.",
 					},
 					"auto_exempt_security_fixes": schema.SingleNestedAttribute{
 						Optional:            true,
-						MarkdownDescription: "Lets a security fix through the cooldown period without waiting. Only the exact fixed version named by a verified, scored advisory is exempted, and only when the advisory meets the threshold set by `min_cvss_score` or `min_severity`. Supported for every registry. To turn this off, remove the block or set `enabled = false`.",
+						MarkdownDescription: "Lets a security fix through the cooldown period without waiting. Only the exact fixed version named by a verified, scored advisory is exempted, and only when the advisory meets the threshold set by `min_cvss_score` or `min_severity`. Supported for every registry except `terraform`, which has no advisory source; enabling it there raises a plan-time error. To turn this off, remove the block or set `enabled = false`.",
 						Attributes: map[string]schema.Attribute{
 							"enabled": schema.BoolAttribute{
 								Required:            true,
@@ -235,7 +264,7 @@ func (r *secureRegistryPolicyResource) Schema(_ context.Context, _ resource.Sche
 			},
 			"custom_block_list_control": schema.SingleNestedAttribute{
 				Optional:            true,
-				MarkdownDescription: "Explicitly blocks packages or versions matching configured glob patterns. Supported for `npm`, `pypi`, `nuget`, `go`, `ruby` and `cargo`; not applicable to `maven`.",
+				MarkdownDescription: "Explicitly blocks packages or versions matching configured glob patterns. Supported for every registry.",
 				Attributes: map[string]schema.Attribute{
 					"enabled": schema.BoolAttribute{
 						Required:            true,
@@ -244,7 +273,7 @@ func (r *secureRegistryPolicyResource) Schema(_ context.Context, _ resource.Sche
 					"patterns": schema.SetAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Package/version glob patterns to block. Supports exact names, version globs (`package@*`), and exact versions (`package@1.2.3`). For npm, scoped wildcards (`@scope/*`) are also supported. Order-insensitive — reordering entries produces no plan diff.",
+						MarkdownDescription: "Package/version glob patterns to block. Supports exact names, version globs (`package@*`), and exact versions (`package@1.2.3`). For npm, scoped wildcards (`@scope/*`) are also supported. For Maven, name the package as `groupId:artifactId` (`org.example:lib@1.*`); for Composer, as `vendor/package`. For `terraform`, use `<address>@<version>` in lowercase without the `registry.terraform.io/` prefix, for example `hashicorp/aws@4.*` or `terraform-aws-modules/vpc/aws@*`; any other form raises a plan-time error. Order-insensitive — reordering entries produces no plan diff.",
 					},
 					"block_pseudo_versions": schema.SetAttribute{
 						ElementType:         types.StringType,
@@ -289,6 +318,46 @@ func (r *secureRegistryPolicyResource) Schema(_ context.Context, _ resource.Sche
 					},
 				},
 			},
+			"nuget_settings": schema.SingleNestedAttribute{
+				Optional:            true,
+				MarkdownDescription: "NuGet-specific registry settings. Only applicable when `registry = \"nuget\"`; setting this for any other registry raises a plan-time error.",
+				Attributes: map[string]schema.Attribute{
+					"block_message_template": schema.StringAttribute{
+						Optional:            true,
+						MarkdownDescription: "Text appended to the warning NuGet clients print when Secure Registry blocks a package (for example, `False positive? Raise a PR against example-org/exclusions for {{package}}.`). NuGet clients never print a response body, so the text is sent in the `X-NuGet-Warning` header, which `dotnet restore`, `dotnet add package` and `nuget.exe` print. That includes a version list with versions hidden, so a lock file or exact pin asking for a hidden version also shows it; there `{{version}}` and `{{control}}` are filled only when a single version or control is involved. Supported placeholders: `{{package}}`, `{{version}}`, `{{control}}`, `{{reason}}` and `{{ecosystem}}`. Maximum 500 characters, a single line of printable ASCII text. Removing the attribute clears the message.",
+						Validators:          []validator.String{asciiMessageTemplate(maxBlockMessageTemplateLen, blockMessagePlaceholders)},
+					},
+				},
+			},
+			"packagist_settings": schema.SingleNestedAttribute{
+				Optional:            true,
+				MarkdownDescription: "Composer (Packagist) registry settings. Only applicable when `registry = \"packagist\"`; setting this for any other registry raises a plan-time error.",
+				Attributes: map[string]schema.Attribute{
+					"rewrite_dist_urls": schema.BoolAttribute{
+						Optional:            true,
+						Computed:            true,
+						Default:             booldefault.StaticBool(false),
+						MarkdownDescription: "Point every `dist.url` in package metadata at the secure registry instead of the forge (GitHub, GitLab, Bitbucket) that hosts the zip, so each download is checked against the controls and cached. Metadata filtering (cooldown, compromised packages, block list) applies either way, but only this mode enforces policy on installs from an existing `composer.lock` that was refreshed through the secure registry. Defaults to `false`.",
+					},
+					"keep_source": schema.BoolAttribute{
+						Optional:            true,
+						Computed:            true,
+						Default:             booldefault.StaticBool(false),
+						MarkdownDescription: "Keep the `source` (git clone) entry in package metadata. A git clone goes straight to the forge and bypasses every download check, so it is removed by default and Composer falls back to the zip. Defaults to `false`.",
+					},
+					"block_dev_versions": schema.BoolAttribute{
+						Optional:            true,
+						Computed:            true,
+						Default:             booldefault.StaticBool(false),
+						MarkdownDescription: "Hide branch (`dev-*`) versions from package metadata. Branch versions are always exempt from the cooldown control, since a branch has a single entry whose publish time resets on every push. Defaults to `false`.",
+					},
+					"dev_version_exemptions": schema.SetAttribute{
+						ElementType:         types.StringType,
+						Optional:            true,
+						MarkdownDescription: "Package name globs (`vendor/package`, `vendor/*`) whose branch versions stay visible when `block_dev_versions` is on. `roave/security-advisories` is always exempt. Order-insensitive.",
+					},
+				},
+			},
 		},
 	}
 }
@@ -329,6 +398,22 @@ func (r *secureRegistryPolicyResource) ValidateConfig(ctx context.Context, req r
 		)
 	}
 
+	if registry != "nuget" && !model.NuGetSettings.IsNull() && !model.NuGetSettings.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("nuget_settings"),
+			"nuget_settings not applicable",
+			fmt.Sprintf("nuget_settings is not applicable to registry %q. Remove this block or set registry to \"nuget\".", registry),
+		)
+	}
+
+	if registry != "packagist" && !model.PackagistSettings.IsNull() && !model.PackagistSettings.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("packagist_settings"),
+			"packagist_settings not applicable",
+			fmt.Sprintf("packagist_settings is not applicable to registry %q. Remove this block or set registry to \"packagist\".", registry),
+		)
+	}
+
 	if registry != "go" && !model.GoSettings.IsNull() && !model.GoSettings.IsUnknown() {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("go_settings"),
@@ -355,12 +440,52 @@ func (r *secureRegistryPolicyResource) ValidateConfig(ctx context.Context, req r
 		}
 	}
 
-	if registry == "maven" && !model.CustomBlockListControl.IsNull() && !model.CustomBlockListControl.IsUnknown() {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("custom_block_list_control"),
-			"custom_block_list_control not applicable",
-			"custom_block_list_control is not applicable to registry \"maven\". Remove this block or use a different registry.",
-		)
+	if registry == "terraform" {
+		validateTerraformConfig(model, &resp.Diagnostics)
+	}
+}
+
+// validateTerraformConfig applies the terraform registry's extra rules: no security-fix
+// auto-exemption (there is no advisory source for Terraform), and exemption and
+// block-list patterns in the canonical form the API stores them in. Unknown values
+// defer to apply.
+func validateTerraformConfig(model secureRegistryPolicyResourceModel, diags *diag.Diagnostics) {
+	if !model.CooldownControl.IsNull() && !model.CooldownControl.IsUnknown() {
+		attrs := model.CooldownControl.Attributes()
+		if autoExempt, ok := attrs["auto_exempt_security_fixes"].(types.Object); ok && !autoExempt.IsNull() && !autoExempt.IsUnknown() {
+			if enabled, ok := autoExempt.Attributes()["enabled"].(types.Bool); ok && !enabled.IsUnknown() && enabled.ValueBool() {
+				diags.AddAttributeError(
+					path.Root("cooldown_control").AtName("auto_exempt_security_fixes"),
+					"auto_exempt_security_fixes not applicable",
+					"auto_exempt_security_fixes is not supported for registry \"terraform\": there is no advisory source for Terraform providers and modules. Remove this block or set enabled = false.",
+				)
+			}
+		}
+		if exemptions, ok := attrs["exemption_list"].(types.Set); ok {
+			validateTerraformPatternSet(exemptions, path.Root("cooldown_control").AtName("exemption_list"), diags)
+		}
+	}
+	if !model.CustomBlockListControl.IsNull() && !model.CustomBlockListControl.IsUnknown() {
+		if patterns, ok := model.CustomBlockListControl.Attributes()["patterns"].(types.Set); ok {
+			validateTerraformPatternSet(patterns, path.Root("custom_block_list_control").AtName("patterns"), diags)
+		}
+	}
+}
+
+// validateTerraformPatternSet reports every known element of set that is not a canonical
+// Terraform pattern.
+func validateTerraformPatternSet(set types.Set, at path.Path, diags *diag.Diagnostics) {
+	if set.IsNull() || set.IsUnknown() {
+		return
+	}
+	for _, elem := range set.Elements() {
+		s, ok := elem.(types.String)
+		if !ok || s.IsNull() || s.IsUnknown() {
+			continue
+		}
+		if err := validateTerraformPattern(s.ValueString()); err != nil {
+			diags.AddAttributeError(at.AtSetValue(s), "Invalid Terraform pattern", err.Error())
+		}
 	}
 }
 
@@ -672,6 +797,49 @@ func (r *secureRegistryPolicyResource) buildUpsertRequest(
 		req.GoSettings = &stepsecurityapi.GoSettingsControl{ProxyChecksumDB: false}
 	}
 
+	// nuget_settings: the template is preserve-on-omit like npm's, so a template dropped
+	// from config (or the whole block removed) is sent as "" to clear it.
+	if !plan.NuGetSettings.IsNull() {
+		var m nugetSettingsModel
+		diags.Append(plan.NuGetSettings.As(ctx, &m, basetypes.ObjectAsOptions{})...)
+		if diags.HasError() {
+			return req
+		}
+		var prev nugetSettingsModel
+		if prevState != nil && !prevState.NuGetSettings.IsNull() {
+			diags.Append(prevState.NuGetSettings.As(ctx, &prev, basetypes.ObjectAsOptions{})...)
+		}
+		req.NuGetSettings = &stepsecurityapi.NuGetSettingsControl{
+			BlockMessageTemplate: templateForUpsert(m.BlockMessageTemplate, prev.BlockMessageTemplate),
+		}
+	} else if prevState != nil && !prevState.NuGetSettings.IsNull() {
+		empty := ""
+		req.NuGetSettings = &stepsecurityapi.NuGetSettingsControl{BlockMessageTemplate: &empty}
+	}
+
+	// packagist_settings: the backend replaces the whole object, so send the planned
+	// value, and all defaults when the block is removed.
+	if !plan.PackagistSettings.IsNull() {
+		var m packagistSettingsModel
+		diags.Append(plan.PackagistSettings.As(ctx, &m, basetypes.ObjectAsOptions{})...)
+		if diags.HasError() {
+			return req
+		}
+		ctrl := &stepsecurityapi.PackagistSettingsControl{
+			RewriteDistURLs:  m.RewriteDistURLs.ValueBool(),
+			KeepSource:       m.KeepSource.ValueBool(),
+			BlockDevVersions: m.BlockDevVersions.ValueBool(),
+		}
+		if !m.DevVersionExemptions.IsNull() && !m.DevVersionExemptions.IsUnknown() {
+			var exemptions []string
+			diags.Append(m.DevVersionExemptions.ElementsAs(ctx, &exemptions, false)...)
+			ctrl.DevVersionExemptions = exemptions
+		}
+		req.PackagistSettings = ctrl
+	} else if prevState != nil && !prevState.PackagistSettings.IsNull() {
+		req.PackagistSettings = &stepsecurityapi.PackagistSettingsControl{}
+	}
+
 	return req
 }
 
@@ -740,6 +908,12 @@ func (r *secureRegistryPolicyResource) applyAPIResponseToModel(
 
 	// go_settings
 	model.GoSettings = r.buildGoSettingsObject(controls.GoSettings, ref, diags)
+
+	// nuget_settings
+	model.NuGetSettings = r.buildNuGetSettingsObject(controls.NuGetSettings, ref, diags)
+
+	// packagist_settings
+	model.PackagistSettings = r.buildPackagistSettingsObject(ctx, controls.PackagistSettings, ref, diags)
 }
 
 // buildCooldownControlObject converts the API cooldown period to a Terraform object.
@@ -1047,6 +1221,94 @@ func (r *secureRegistryPolicyResource) buildGoSettingsObject(
 
 	obj, objDiags := types.ObjectValue(goSettingsAttrTypes, map[string]attr.Value{
 		"proxy_checksum_db": types.BoolValue(ctrl.ProxyChecksumDB),
+	})
+	diags.Append(objDiags...)
+	return obj
+}
+
+// buildNuGetSettingsObject converts the API NuGet settings to a Terraform object. With no
+// template stored and ref not tracking the block, null is returned so state stays clean.
+func (r *secureRegistryPolicyResource) buildNuGetSettingsObject(
+	ctrl *stepsecurityapi.NuGetSettingsControl,
+	ref *secureRegistryPolicyResourceModel,
+	diags *diag.Diagnostics,
+) types.Object {
+	refTracking := ref != nil && !ref.NuGetSettings.IsNull()
+	if ctrl == nil {
+		// The API omits nuget_settings once the template is cleared (DynamoDB drops the
+		// empty map), so a tracked block with no template would otherwise read back as
+		// null and show a diff on every plan. Absent means no template.
+		if !refTracking {
+			return types.ObjectNull(nugetSettingsAttrTypes)
+		}
+		ctrl = &stepsecurityapi.NuGetSettingsControl{}
+	}
+	if templateOrNull(ctrl.BlockMessageTemplate).IsNull() && !refTracking {
+		return types.ObjectNull(nugetSettingsAttrTypes)
+	}
+
+	// Keep an explicit "" from the reference, as buildNpmSettingsObject does.
+	refBlock := types.StringNull()
+	if refTracking && !ref.NuGetSettings.IsUnknown() {
+		var m nugetSettingsModel
+		if d := ref.NuGetSettings.As(context.Background(), &m, basetypes.ObjectAsOptions{}); !d.HasError() {
+			refBlock = m.BlockMessageTemplate
+		}
+	}
+
+	obj, objDiags := types.ObjectValue(nugetSettingsAttrTypes, map[string]attr.Value{
+		"block_message_template": templateFromAPI(ctrl.BlockMessageTemplate, refBlock),
+	})
+	diags.Append(objDiags...)
+	return obj
+}
+
+// buildPackagistSettingsObject converts the API Composer settings to a Terraform object.
+// When every setting is at its default and ref did not track the block, null is
+// returned so state stays clean.
+func (r *secureRegistryPolicyResource) buildPackagistSettingsObject(
+	ctx context.Context,
+	ctrl *stepsecurityapi.PackagistSettingsControl,
+	ref *secureRegistryPolicyResourceModel,
+	diags *diag.Diagnostics,
+) types.Object {
+	refTracking := ref != nil && !ref.PackagistSettings.IsNull()
+	if ctrl == nil {
+		// Absent settings (for example after a reset from the UI) mean every default.
+		if !refTracking {
+			return types.ObjectNull(packagistSettingsAttrTypes)
+		}
+		ctrl = &stepsecurityapi.PackagistSettingsControl{}
+	}
+	isDefault := !ctrl.RewriteDistURLs && !ctrl.KeepSource && !ctrl.BlockDevVersions && len(ctrl.DevVersionExemptions) == 0
+	if isDefault && !refTracking {
+		return types.ObjectNull(packagistSettingsAttrTypes)
+	}
+
+	exemptionsVal := types.SetNull(types.StringType)
+	if len(ctrl.DevVersionExemptions) > 0 {
+		vals := make([]attr.Value, len(ctrl.DevVersionExemptions))
+		for i, v := range ctrl.DevVersionExemptions {
+			vals[i] = types.StringValue(v)
+		}
+		setVal, setDiags := types.SetValue(types.StringType, vals)
+		diags.Append(setDiags...)
+		exemptionsVal = setVal
+	} else if refTracking && !ref.PackagistSettings.IsUnknown() {
+		// Preserve an explicit empty set from config so it doesn't show as drift.
+		var m packagistSettingsModel
+		if d := ref.PackagistSettings.As(ctx, &m, basetypes.ObjectAsOptions{}); !d.HasError() && !m.DevVersionExemptions.IsNull() && !m.DevVersionExemptions.IsUnknown() {
+			emptySet, emptyDiags := types.SetValue(types.StringType, []attr.Value{})
+			diags.Append(emptyDiags...)
+			exemptionsVal = emptySet
+		}
+	}
+
+	obj, objDiags := types.ObjectValue(packagistSettingsAttrTypes, map[string]attr.Value{
+		"rewrite_dist_urls":      types.BoolValue(ctrl.RewriteDistURLs),
+		"keep_source":            types.BoolValue(ctrl.KeepSource),
+		"block_dev_versions":     types.BoolValue(ctrl.BlockDevVersions),
+		"dev_version_exemptions": exemptionsVal,
 	})
 	diags.Append(objDiags...)
 	return obj

@@ -467,6 +467,7 @@ func TestGithubPolicyStoreResource_ValidateConfig(t *testing.T) {
 					"runner_worker_memory_read": types.BoolType,
 					"reverse_shell":             types.BoolType,
 				}),
+				SecureRegistry: types.ObjectNull(policySecureRegistryAttrTypes()),
 			}
 
 			plan := tfsdk.Plan{Schema: schemaResp.Schema}
@@ -575,6 +576,7 @@ func TestSuppressAllowedEndpointsDefaultWhenDeniedSetModifier_PlanModifyList(t *
 					"runner_worker_memory_read": types.BoolType,
 					"reverse_shell":             types.BoolType,
 				}),
+				SecureRegistry: types.ObjectNull(policySecureRegistryAttrTypes()),
 			}
 
 			plan := tfsdk.Plan{Schema: schemaResp.Schema}
@@ -828,7 +830,7 @@ func TestGithubPolicyStoreResource_UpdateState(t *testing.T) {
 			r := &githubPolicyStoreResource{}
 			var state githubPolicyStoreModel
 
-			r.updateGitHubPolicyStorePolicyState(tc.policy, &state)
+			r.updateGitHubPolicyStorePolicyState(tc.policy, &state, false)
 
 			// Verify basic fields
 			if state.ID.ValueString() != tc.expected.ID.ValueString() {

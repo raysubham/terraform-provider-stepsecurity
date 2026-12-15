@@ -99,6 +99,49 @@ resource "stepsecurity_github_policy_store" "lockdown-selective" {
   }
 }
 
+# Block policy that also turns on Secure Registry for the workflows it is
+# attached to, using the tenant's Secure Registry policy as it is.
+# Controls that are off in the tenant policy stay off for these workflows.
+resource "stepsecurity_github_policy_store" "secure-registry-tenant" {
+  owner         = "test-organization"
+  policy_name   = "secure-registry-tenant-policy"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "github.com:443",
+    "api.github.com:443",
+  ]
+
+  secure_registry = {
+    enabled = true
+    # ecosystems defaults to ["*"]: every ecosystem, including ones supported later.
+  }
+}
+
+# Secure Registry with its own settings. Each setting left out uses the
+# tenant's setting; each one set here applies to these workflows even if the
+# tenant has that control off.
+resource "stepsecurity_github_policy_store" "secure-registry-custom" {
+  owner         = "test-organization"
+  policy_name   = "secure-registry-custom-policy"
+  egress_policy = "block"
+  allowed_endpoints = [
+    "github.com:443",
+    "api.github.com:443",
+  ]
+
+  secure_registry = {
+    enabled              = true
+    ecosystems           = ["npm"]
+    cooldown_days        = 7 # 0 to 30, 0 turns cooldown off
+    cooldown_exemptions  = ["@my-org/*", "left-pad@1.3.1"]
+    typosquatting        = true
+    compromised_packages = true
+    block_list           = true
+    # Leave block_list_patterns out to use the tenant's saved patterns.
+    block_list_patterns = ["bad-package@*"]
+  }
+}
+
 # For importing existing github policy store policies to terraform state
 import {
   to = stepsecurity_github_policy_store.audit-policy
@@ -123,6 +166,7 @@ import {
 - `disable_sudo` (Boolean) This disables sudo access for HardenRunner agent
 - `disable_telemetry` (Boolean) This disables telemetry collection.
 - `lockdown` (Attributes) Lockdown configuration. When enabled, stops the job if a selected detection fires. (see [below for nested schema](#nestedatt--lockdown))
+- `secure_registry` (Attributes) Turns StepSecurity Secure Registry on for the workflows this policy is attached to. Every setting left out uses the tenant's Secure Registry policy, and a control that is off (or was never saved) in the tenant policy is off for these workflows too. Leaving this block out of the configuration leaves any block saved outside Terraform untouched; removing it after Terraform managed it deletes it. (see [below for nested schema](#nestedatt--secure_registry))
 
 ### Read-Only
 
@@ -137,6 +181,24 @@ Optional:
 - `privileged_container` (Boolean) Trigger lockdown on Privileged-Container detection.
 - `reverse_shell` (Boolean) Trigger lockdown on Reverse-Shell detection.
 - `runner_worker_memory_read` (Boolean) Trigger lockdown on Runner-Worker-Memory-Read detection.
+
+
+<a id="nestedatt--secure_registry"></a>
+### Nested Schema for `secure_registry`
+
+Required:
+
+- `enabled` (Boolean) Whether Secure Registry is on for the attached workflows. When false the settings are kept but not applied.
+
+Optional:
+
+- `block_list` (Boolean) Block packages matching a block list. Unset uses the tenant's setting. When true without block_list_patterns, the tenant's saved patterns are used, even if the tenant's block list is off.
+- `block_list_patterns` (Set of String) name@version or name@* patterns to block. Requires block_list = true and replaces the tenant's patterns.
+- `compromised_packages` (Boolean) Block known compromised packages. Unset uses the tenant's setting.
+- `cooldown_days` (Number) Days a new package version must age before it can be installed, 0 to 30. 0 turns cooldown off. Unset uses the tenant's cooldown.
+- `cooldown_exemptions` (Set of String) Packages exempt from cooldown, as name@version, name@* or @scope/* patterns. Replaces the tenant's exemption list; unset uses the tenant's list.
+- `ecosystems` (Set of String) Ecosystems routed through Secure Registry. ["*"] (the default) covers every ecosystem, including ones supported later. Otherwise list them; supported: [npm].
+- `typosquatting` (Boolean) Block packages that look like typosquats of popular packages. Unset uses the tenant's setting.
 
 ## Import
 

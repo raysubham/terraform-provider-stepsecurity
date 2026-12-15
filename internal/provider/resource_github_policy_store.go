@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -14,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	stepsecurityapi "github.com/step-security/terraform-provider-stepsecurity/internal/stepsecurity-api"
@@ -25,6 +27,7 @@ var (
 	_ resource.ResourceWithConfigure      = &githubPolicyStoreResource{}
 	_ resource.ResourceWithImportState    = &githubPolicyStoreResource{}
 	_ resource.ResourceWithValidateConfig = &githubPolicyStoreResource{}
+	_ resource.ResourceWithModifyPlan     = &githubPolicyStoreResource{}
 )
 
 // NewOrderResource is a helper function to simplify the provider implementation.
@@ -142,6 +145,7 @@ func (r *githubPolicyStoreResource) Schema(_ context.Context, _ resource.SchemaR
 					},
 				},
 			},
+			"secure_registry": policySecureRegistrySchema(),
 		},
 	}
 }
@@ -216,6 +220,8 @@ func (r *githubPolicyStoreResource) ValidateConfig(ctx context.Context, req reso
 		return
 	}
 
+	resp.Diagnostics.Append(validatePolicySecureRegistry(ctx, model.SecureRegistry)...)
+
 	// Defer validation until both are fully known — avoids erroring on
 	// partially-unknown config (e.g. values derived from other resources).
 	if model.AllowedEndpoints.IsUnknown() || model.DeniedEndpoints.IsUnknown() {
@@ -251,6 +257,7 @@ type githubPolicyStoreModel struct {
 	DisableSudo           types.Bool   `tfsdk:"disable_sudo"`
 	DisableFileMonitoring types.Bool   `tfsdk:"disable_file_monitoring"`
 	Lockdown              types.Object `tfsdk:"lockdown"`
+	SecureRegistry        types.Object `tfsdk:"secure_registry"`
 }
 
 type lockdownConfigModel struct {
@@ -258,6 +265,41 @@ type lockdownConfigModel struct {
 	PrivilegedContainer    types.Bool `tfsdk:"privileged_container"`
 	RunnerWorkerMemoryRead types.Bool `tfsdk:"runner_worker_memory_read"`
 	ReverseShell           types.Bool `tfsdk:"reverse_shell"`
+}
+
+// ModifyPlan warns when the configuration starts managing a secure_registry
+// block on a policy that already has one, for example from the console. The
+// plan shows the block as added because state had none, but applying it
+// replaces the stored settings Terraform manages, so the warning lists those.
+func (r *githubPolicyStoreResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if r.client == nil || req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var state, plan githubPolicyStoreModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() || !state.SecureRegistry.IsNull() || plan.SecureRegistry.IsNull() || plan.SecureRegistry.IsUnknown() {
+		return
+	}
+
+	// Best effort: a failed read only means there is nothing to warn about.
+	policy, err := r.client.GetGitHubPolicyStorePolicy(ctx, state.Owner.ValueString(), state.PolicyName.ValueString())
+	if err != nil || policy == nil || policy.SecureRegistry == nil {
+		return
+	}
+	planned, diags := policySecureRegistryValuesFromModel(ctx, plan.SecureRegistry)
+	if diags.HasError() {
+		return
+	}
+	stored, _ := splitPolicySecureRegistryBlock(policy.SecureRegistry)
+	if changes := secureRegistryReplacements(stored, planned); len(changes) > 0 {
+		resp.Diagnostics.AddAttributeWarning(path.Root("secure_registry"),
+			"Existing Secure Registry settings will be replaced",
+			"This policy already has a secure_registry block saved outside Terraform. Applying this configuration "+
+				"changes these settings, which the plan cannot show because Terraform had no block in state:\n  "+
+				strings.Join(changes, "\n  ")+
+				"\nSettings this provider does not manage are kept.")
+	}
 }
 
 // ImportState implements resource.ResourceWithImportState.
@@ -281,17 +323,10 @@ func (r *githubPolicyStoreResource) ImportState(ctx context.Context, req resourc
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("owner"), owner)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("policy_name"), policyName)...)
 
-	// Now call Read to populate the rest of the state
-	readReq := resource.ReadRequest{
-		State: resp.State,
-	}
-	readResp := &resource.ReadResponse{
-		State: resp.State,
-	}
-
-	r.Read(ctx, readReq, readResp)
-
-	// Copy any diagnostics and updated state from Read
+	// Read the rest of the state. An imported policy's secure_registry block
+	// is managed from then on.
+	readResp := &resource.ReadResponse{State: resp.State}
+	r.read(ctx, resp.State, readResp, true)
 	resp.Diagnostics.Append(readResp.Diagnostics...)
 	resp.State = readResp.State
 }
@@ -306,11 +341,20 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 	}
 
 	policy := r.getGitHubPolicyStorePolicy(ctx, plan)
-	if err := r.client.CreateGitHubPolicyStorePolicy(ctx, policy); err != nil {
-		resp.Diagnostics.AddError(
-			"Failed to create policy",
-			fmt.Sprintf("Error creating policy: %s", err),
-		)
+	if !plan.SecureRegistry.IsNull() {
+		// A policy of this name may exist already: keep the settings in its
+		// block that Terraform does not manage. A new policy has none, so a
+		// failed read only means there is nothing to keep.
+		var stored map[string]any
+		if existing, err := r.client.GetGitHubPolicyStorePolicy(ctx, plan.Owner.ValueString(), plan.PolicyName.ValueString()); err == nil && existing != nil {
+			stored = existing.SecureRegistry
+		}
+		setPolicySecureRegistry(ctx, policy, plan.SecureRegistry, stored, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+	if !r.save(ctx, policy, "Failed to create policy", "Error creating policy", &resp.Diagnostics) {
 		return
 	}
 
@@ -325,7 +369,7 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 	}
 
 	// update the state
-	r.updateGitHubPolicyStorePolicyState(policy, &plan)
+	r.updateGitHubPolicyStorePolicyState(policy, &plan, !plan.SecureRegistry.IsNull())
 
 	// Set state to fully populated data
 	diags := resp.State.Set(ctx, plan)
@@ -338,8 +382,15 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 
 // Read refreshes the Terraform state with the latest data.
 func (r *githubPolicyStoreResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	r.read(ctx, req.State, resp, false)
+}
+
+// read refreshes current into resp. The secure_registry block is refreshed
+// only while Terraform manages it (it is in state) or on import, so a block
+// saved outside Terraform never shows up as a change to remove.
+func (r *githubPolicyStoreResource) read(ctx context.Context, current tfsdk.State, resp *resource.ReadResponse, importing bool) {
 	var state githubPolicyStoreModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(current.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -354,7 +405,11 @@ func (r *githubPolicyStoreResource) Read(ctx context.Context, req resource.ReadR
 	}
 
 	// update the state
-	r.updateGitHubPolicyStorePolicyState(policy, &state)
+	manageSecureRegistry := importing || !state.SecureRegistry.IsNull()
+	if unmanaged := r.updateGitHubPolicyStorePolicyState(policy, &state, manageSecureRegistry); len(unmanaged) > 0 {
+		summary, detail := unmanagedSecureRegistryWarning(unmanaged)
+		resp.Diagnostics.AddAttributeWarning(path.Root("secure_registry"), summary, detail)
+	}
 	// Set state to fully populated data
 	diags := resp.State.Set(ctx, state)
 	resp.Diagnostics.Append(diags...)
@@ -366,38 +421,46 @@ func (r *githubPolicyStoreResource) Read(ctx context.Context, req resource.ReadR
 
 // Update updates the resource and sets the updated Terraform state on success.
 func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan githubPolicyStoreModel
+	var plan, state githubPolicyStoreModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	policy := r.getGitHubPolicyStorePolicy(ctx, plan)
-	if err := r.client.CreateGitHubPolicyStorePolicy(ctx, policy); err != nil {
-		resp.Diagnostics.AddError(
-			"Failed to update policy",
-			fmt.Sprintf("Error updating policy: %s", err),
-		)
+	switch {
+	case !plan.SecureRegistry.IsNull():
+		// Read the stored block so the settings Terraform does not manage
+		// are kept.
+		stored, err := r.client.GetGitHubPolicyStorePolicy(ctx, plan.Owner.ValueString(), plan.PolicyName.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Failed to read policy before update",
+				fmt.Sprintf("Error reading policy before update: %s", err),
+			)
+			return
+		}
+		setPolicySecureRegistry(ctx, policy, plan.SecureRegistry, stored.SecureRegistry, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	case !state.SecureRegistry.IsNull():
+		// Terraform managed the block and it was removed from config.
+		policy.RemoveSecureRegistry = true
+	}
+	if !r.save(ctx, policy, "Failed to update policy", "Error updating policy", &resp.Diagnostics) {
 		return
 	}
 
 	// get the policy and update state
-	policy, err := r.client.GetGitHubPolicyStorePolicy(ctx, plan.Owner.ValueString(), plan.PolicyName.ValueString())
-	if err != nil {
+	if _, err := r.client.GetGitHubPolicyStorePolicy(ctx, plan.Owner.ValueString(), plan.PolicyName.ValueString()); err != nil {
 		resp.Diagnostics.AddError(
 			"Failed to read policy after update",
 			fmt.Sprintf("Error reading policy after update: %s", err),
 		)
 		return
 	}
-
-	// update the state
-	var state githubPolicyStoreModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	r.updateGitHubPolicyStorePolicyState(policy, &state)
 
 	// Set state to fully populated data
 	diags := resp.State.Set(ctx, plan)
@@ -406,6 +469,40 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 		return
 	}
 
+}
+
+// save saves the whole policy. A secure_registry block the API rejects is
+// reported on that attribute, and the API's warnings about it are passed on.
+func (r *githubPolicyStoreResource) save(ctx context.Context, policy *stepsecurityapi.GitHubPolicyStorePolicy, summary, detailPrefix string, diags *diag.Diagnostics) bool {
+	warnings, err := r.client.CreateGitHubPolicyStorePolicy(ctx, policy)
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid secure_registry") {
+			diags.AddAttributeError(path.Root("secure_registry"), "Invalid secure_registry", fmt.Sprintf("The API rejected the block: %s", err))
+		} else {
+			diags.AddError(summary, fmt.Sprintf("%s: %s", detailPrefix, err))
+		}
+		return false
+	}
+	if len(warnings) > 0 {
+		diags.AddAttributeWarning(path.Root("secure_registry"), "Secure Registry saved with warnings", strings.Join(warnings, "\n"))
+	}
+	return true
+}
+
+// setPolicySecureRegistry puts the planned block on policy, over the settings
+// of the stored block that Terraform does not manage.
+func setPolicySecureRegistry(ctx context.Context, policy *stepsecurityapi.GitHubPolicyStorePolicy, planned types.Object, stored map[string]any, diags *diag.Diagnostics) {
+	values, d := policySecureRegistryValuesFromModel(ctx, planned)
+	diags.Append(d...)
+	if d.HasError() {
+		return
+	}
+	_, rest := splitPolicySecureRegistryBlock(stored)
+	if unmanaged := unmanagedSecureRegistryPaths(rest); len(unmanaged) > 0 {
+		summary, detail := unmanagedSecureRegistryWarning(unmanaged)
+		diags.AddAttributeWarning(path.Root("secure_registry"), summary, detail)
+	}
+	policy.SecureRegistry = buildPolicySecureRegistryBlock(values, rest)
 }
 
 // Delete deletes the resource and removes the Terraform state on success.
@@ -425,7 +522,10 @@ func (r *githubPolicyStoreResource) Delete(ctx context.Context, req resource.Del
 	}
 }
 
-func (r *githubPolicyStoreResource) updateGitHubPolicyStorePolicyState(policy *stepsecurityapi.GitHubPolicyStorePolicy, state *githubPolicyStoreModel) {
+// updateGitHubPolicyStorePolicyState copies policy into state. The
+// secure_registry block is copied only when manageSecureRegistry is set; the
+// settings in it that Terraform does not manage are returned as paths.
+func (r *githubPolicyStoreResource) updateGitHubPolicyStorePolicyState(policy *stepsecurityapi.GitHubPolicyStorePolicy, state *githubPolicyStoreModel, manageSecureRegistry bool) []string {
 
 	var allowedEndpoints []attr.Value
 	for _, endpoint := range policy.AllowedEndpoints {
@@ -474,6 +574,17 @@ func (r *githubPolicyStoreResource) updateGitHubPolicyStorePolicyState(policy *s
 	} else {
 		state.Lockdown = types.ObjectNull(lockdownAttrTypes)
 	}
+
+	if !manageSecureRegistry {
+		return nil
+	}
+	if policy.SecureRegistry == nil {
+		state.SecureRegistry = types.ObjectNull(policySecureRegistryAttrTypes())
+		return nil
+	}
+	values, rest := splitPolicySecureRegistryBlock(policy.SecureRegistry)
+	state.SecureRegistry = values.toObject()
+	return unmanagedSecureRegistryPaths(rest)
 }
 
 func (r *githubPolicyStoreResource) getGitHubPolicyStorePolicy(ctx context.Context, plan githubPolicyStoreModel) *stepsecurityapi.GitHubPolicyStorePolicy {
