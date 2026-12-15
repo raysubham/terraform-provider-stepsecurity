@@ -494,9 +494,8 @@ func TestSecureRegistryPolicyResource_applyAPIResponse_NpmSettingsNullForNonNpm(
 }
 
 // TestSecureRegistryPolicyResource_ValidateConfig_NpmSettings exercises the real ValidateConfig
-// method, asserting registry-gated controls (npm_settings, typosquatting_control,
-// custom_block_list_control on maven) are rejected for unsupported registries and allowed
-// where supported.
+// method, asserting registry-gated controls (npm_settings, typosquatting_control) are
+// rejected for unsupported registries and allowed where supported.
 func TestSecureRegistryPolicyResource_ValidateConfig_NpmSettings(t *testing.T) {
 	t.Parallel()
 
@@ -589,12 +588,12 @@ func TestSecureRegistryPolicyResource_ValidateConfig_NpmSettings(t *testing.T) {
 			expectedError:          true,
 		},
 		{
-			name:                   "custom_block_list_control_rejected_for_maven",
+			name:                   "custom_block_list_control_allowed_for_maven",
 			registry:               "maven",
 			npmSettings:            types.ObjectNull(npmSettingsAttrTypes),
 			typosquattingControl:   types.ObjectNull(typosquattingControlAttrTypes),
-			customBlockListControl: mustBuildTestCustomBlockListObject(t, true, []string{"left-pad"}),
-			expectedError:          true,
+			customBlockListControl: mustBuildTestCustomBlockListObject(t, true, []string{"org.example:lib@1.*"}),
+			expectedError:          false,
 		},
 		{
 			name:                   "custom_block_list_control_allowed_for_nuget",
@@ -1120,8 +1119,8 @@ func TestAccSecureRegistryPolicyResource_AutoExemptSecurityFixes(t *testing.T) {
 	})
 }
 
-// TestAccSecureRegistryPolicyResource_Maven is an acceptance test covering the maven registry,
-// which supports cooldown_control/compromised_packages_control but not custom_block_list_control.
+// TestAccSecureRegistryPolicyResource_Maven is an acceptance test covering the maven registry:
+// cooldown_control and compromised_packages_control, then custom_block_list_control.
 // Requires TF_ACC=1 and env vars STEP_SECURITY_API_KEY, STEP_SECURITY_CUSTOMER.
 func TestAccSecureRegistryPolicyResource_Maven(t *testing.T) {
 	resourcehelper.Test(t, resourcehelper.TestCase{
@@ -1141,10 +1140,12 @@ func TestAccSecureRegistryPolicyResource_Maven(t *testing.T) {
 				ImportState:       true,
 				ImportStateVerify: true,
 			},
-			// custom_block_list_control is not applicable to maven — plan-time ValidateConfig error.
 			{
-				Config:      testAccSecureRegistryPolicyMavenWithBlockListConfig(),
-				ExpectError: regexp.MustCompile(`custom_block_list_control is not applicable`),
+				Config: testAccSecureRegistryPolicyMavenWithBlockListConfig(),
+				Check: resourcehelper.ComposeAggregateTestCheckFunc(
+					resourcehelper.TestCheckResourceAttr("stepsecurity_secure_registry_policy.maven_test", "custom_block_list_control.enabled", "true"),
+					resourcehelper.TestCheckResourceAttr("stepsecurity_secure_registry_policy.maven_test", "custom_block_list_control.patterns.#", "1"),
+				),
 			},
 		},
 	})
@@ -1323,6 +1324,26 @@ func testSecureRegistryPolicySchema(t *testing.T) resourceschema.Schema {
 func testSecureRegistryPolicyConfig(t *testing.T, model secureRegistryPolicyResourceModel) tfsdk.Config {
 	t.Helper()
 
+	// A block a test leaves zero-valued has no attribute types, which plan.Set rejects:
+	// treat it as an absent (null) block.
+	for _, b := range []struct {
+		v     *types.Object
+		types map[string]attr.Type
+	}{
+		{&model.CooldownControl, cooldownControlAttrTypes},
+		{&model.CompromisedPackagesControl, compromisedPackagesControlAttrTypes},
+		{&model.TyposquattingControl, typosquattingControlAttrTypes},
+		{&model.CustomBlockListControl, customBlockListControlAttrTypes},
+		{&model.NpmSettings, npmSettingsAttrTypes},
+		{&model.NuGetSettings, nugetSettingsAttrTypes},
+		{&model.GoSettings, goSettingsAttrTypes},
+		{&model.PackagistSettings, packagistSettingsAttrTypes},
+	} {
+		if len(b.v.AttributeTypes(context.Background())) == 0 {
+			*b.v = types.ObjectNull(b.types)
+		}
+	}
+
 	schema := testSecureRegistryPolicySchema(t)
 	plan := tfsdk.Plan{Schema: schema}
 	diags := plan.Set(context.Background(), model)
@@ -1492,7 +1513,7 @@ resource "stepsecurity_secure_registry_policy" "maven_test" {
 
   custom_block_list_control = {
     enabled  = true
-    patterns = ["left-pad@*"]
+    patterns = ["org.example:lib@1.*"]
   }
 }
 `

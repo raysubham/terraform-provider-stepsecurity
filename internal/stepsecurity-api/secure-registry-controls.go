@@ -15,7 +15,9 @@ type SecureRegistryControls struct {
 	Typosquatting       *TyposquattingControl       `json:"typosquatting,omitempty"`
 	CustomBlockList     *CustomBlockListControl     `json:"custom_block_list,omitempty"`
 	NpmSettings         *NpmSettingsControl         `json:"npm_settings,omitempty"`
+	NuGetSettings       *NuGetSettingsControl       `json:"nuget_settings,omitempty"`
 	GoSettings          *GoSettingsControl          `json:"go_settings,omitempty"`
+	PackagistSettings   *PackagistSettingsControl   `json:"packagist_settings,omitempty"`
 	UpdatedBy           string                      `json:"updated_by"`
 	UpdatedAt           string                      `json:"updated_at"`
 }
@@ -81,6 +83,23 @@ type NpmSettingsControl struct {
 	HiddenVersionsNoticeTemplate *string `json:"hidden_versions_notice_template,omitempty"`
 }
 
+// NuGetSettingsControl holds NuGet-specific non-security registry settings. Only
+// applicable when Registry == "nuget". BlockMessageTemplate is preserve-on-omit like
+// the npm templates: nil keeps the stored value, an empty string clears it.
+type NuGetSettingsControl struct {
+	BlockMessageTemplate *string `json:"block_message_template,omitempty"`
+}
+
+// PackagistSettingsControl holds Composer-specific non-security registry settings.
+// Only applicable when Registry == "packagist". The backend replaces the whole
+// object on upsert.
+type PackagistSettingsControl struct {
+	RewriteDistURLs      bool     `json:"rewrite_dist_urls"`
+	KeepSource           bool     `json:"keep_source"`
+	BlockDevVersions     bool     `json:"block_dev_versions"`
+	DevVersionExemptions []string `json:"dev_version_exemptions,omitempty"`
+}
+
 // GoSettingsControl holds Go-specific non-security registry settings. Only
 // applicable when Registry == "go".
 type GoSettingsControl struct {
@@ -95,7 +114,9 @@ type UpsertSecureRegistryControlsRequest struct {
 	Typosquatting       *TyposquattingControl       `json:"typosquatting,omitempty"`
 	CustomBlockList     *CustomBlockListControl     `json:"custom_block_list,omitempty"`
 	NpmSettings         *NpmSettingsControl         `json:"npm_settings,omitempty"`
+	NuGetSettings       *NuGetSettingsControl       `json:"nuget_settings,omitempty"`
 	GoSettings          *GoSettingsControl          `json:"go_settings,omitempty"`
+	PackagistSettings   *PackagistSettingsControl   `json:"packagist_settings,omitempty"`
 }
 
 func (c *APIClient) GetRegistryControls(ctx context.Context, registry string) (*SecureRegistryControls, error) {

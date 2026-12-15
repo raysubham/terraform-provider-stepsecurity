@@ -133,8 +133,7 @@ import {
   id = "pypi"
 }
 
-# Enable cooldown, compromised packages and typosquatting controls for Maven Central
-# (custom_block_list_control and npm_settings are not applicable to maven)
+# Enable all applicable controls for Maven Central (npm_settings is not applicable to maven)
 resource "stepsecurity_secure_registry_policy" "maven_full" {
   registry = "maven"
 
@@ -151,6 +150,12 @@ resource "stepsecurity_secure_registry_policy" "maven_full" {
   typosquatting_control = {
     enabled        = true
     exemption_list = ["com.example:guava-utils"]
+  }
+
+  # Maven block list entries name the package as groupId:artifactId.
+  custom_block_list_control = {
+    enabled  = true
+    patterns = ["org.example:legacy-lib@1.*"]
   }
 }
 
@@ -177,6 +182,12 @@ resource "stepsecurity_secure_registry_policy" "nuget_full" {
   custom_block_list_control = {
     enabled  = true
     patterns = ["Newtonsoft.Json@1*"]
+  }
+
+  # Optional, nuget only. Printed by dotnet restore, dotnet add package and nuget.exe.
+  # Plain ASCII only; placeholders are validated at plan time.
+  nuget_settings = {
+    block_message_template = "False positive? Raise a PR against example-org/exclusions for {{package}}."
   }
 }
 
@@ -250,4 +261,62 @@ resource "stepsecurity_secure_registry_policy" "cargo_full" {
 import {
   to = stepsecurity_secure_registry_policy.nuget_full
   id = "nuget"
+}
+
+# Composer (Packagist): typosquatting_control is not applicable.
+resource "stepsecurity_secure_registry_policy" "packagist_full" {
+  registry = "packagist"
+
+  cooldown_control = {
+    enabled        = true
+    period_in_days = 7
+    exemption_list = ["symfony/console@*"]
+  }
+
+  compromised_packages_control = {
+    enabled = true
+  }
+
+  custom_block_list_control = {
+    enabled  = true
+    patterns = ["monolog/monolog@1.*"]
+  }
+
+  packagist_settings = {
+    # Serve every zip through the secure registry so downloads are checked and cached.
+    rewrite_dist_urls = true
+
+    # Hide dev-* branch versions, except for these packages.
+    block_dev_versions     = true
+    dev_version_exemptions = ["example-org/*"]
+  }
+}
+
+# Terraform providers and modules from registry.terraform.io.
+# typosquatting_control and auto_exempt_security_fixes are not applicable.
+# Patterns are <address>@<version> in lowercase, without "registry.terraform.io/":
+# a provider is namespace/type, a module namespace/name/system.
+resource "stepsecurity_secure_registry_policy" "terraform_full" {
+  registry = "terraform"
+
+  cooldown_control = {
+    enabled        = true
+    period_in_days = 7
+    exemption_list = ["hashicorp/*@*", "terraform-aws-modules/vpc/aws@5.*"]
+  }
+
+  compromised_packages_control = {
+    enabled = true
+  }
+
+  custom_block_list_control = {
+    enabled  = true
+    patterns = ["hashicorp/aws@4.*", "example-org/legacy/aws@*"]
+  }
+}
+
+# For importing an existing Terraform registry policy into Terraform state
+import {
+  to = stepsecurity_secure_registry_policy.terraform_full
+  id = "terraform"
 }
