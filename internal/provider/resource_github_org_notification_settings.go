@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -52,10 +53,11 @@ func (r *GithubRepoNotificationSettingsResource) Metadata(_ context.Context, req
 // Schema defines the schema for the resource.
 func (r *GithubRepoNotificationSettingsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		// Version 1 added the PAT toggles to notification_events and version 2
-		// the new-token alert; UpgradeState backfills them so states written by
-		// earlier releases plan no changes.
-		Version: 2,
+		// Version 1 added the PAT toggles to notification_events, version 2 the
+		// new-token alert and version 3 the revocation digest, token abuse,
+		// malicious file and secret exfiltration toggles; UpgradeState backfills
+		// them so states written by earlier releases plan no changes.
+		Version: 3,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -242,6 +244,18 @@ func (r *GithubRepoNotificationSettingsResource) Schema(_ context.Context, _ res
 						Description: "Notify when a new personal access token appears in the organization, for the token classes switched on in the PAT governance policy's notify_on_new_token setting",
 						Default:     booldefault.StaticBool(false),
 					},
+					"pat_revocation": adoptedNotificationEventAttribute(
+						"Send a digest when StepSecurity revokes personal access tokens by policy. Token users themselves are emailed according to the PAT governance policy.",
+					),
+					"pat_abuse_detected": adoptedNotificationEventAttribute(
+						"Notify when abuse of a personal access token is detected, such as use from a new geography, a volume anomaly or use after a violation.",
+					),
+					"malicious_file_detected": adoptedNotificationEventAttribute(
+						"Notify by email, Slack and Teams when a malicious file is detected in a repository.",
+					),
+					"secret_exfiltration_detected": adoptedNotificationEventAttribute(
+						"Notify when a secret exfiltration attempt is detected.",
+					),
 				},
 				Required: true,
 			},
@@ -385,6 +399,10 @@ type githubNotificationEventsModel struct {
 	PATInactiveOwnerViolation         types.Bool `tfsdk:"pat_inactive_owner_violation"`
 	PATExpiryReminder                 types.Bool `tfsdk:"pat_expiry_reminder"`
 	PATNewToken                       types.Bool `tfsdk:"pat_new_token"`
+	PATRevocation                     types.Bool `tfsdk:"pat_revocation"`
+	PATAbuseDetected                  types.Bool `tfsdk:"pat_abuse_detected"`
+	MaliciousFileDetected             types.Bool `tfsdk:"malicious_file_detected"`
+	SecretExfiltrationDetected        types.Bool `tfsdk:"secret_exfiltration_detected"`
 }
 
 // Create creates the resource and sets the initial Terraform state.
@@ -442,6 +460,10 @@ func (r *GithubRepoNotificationSettingsResource) Create(ctx context.Context, req
 			NotifyForPATInactiveOwnerViolation: utilities.ConvertBoolToString(events.PATInactiveOwnerViolation.ValueBool()),
 			NotifyForPATExpiryReminder:         utilities.ConvertBoolToString(events.PATExpiryReminder.ValueBool()),
 			NotifyForPATNewToken:               utilities.ConvertBoolToString(events.PATNewToken.ValueBool()),
+			NotifyForPATRevocation:             adoptedNotificationEventToAPI(events.PATRevocation),
+			NotifyForPATAbuseDetection:         adoptedNotificationEventToAPI(events.PATAbuseDetected),
+			NotifyForMaliciousFileDetection:    adoptedNotificationEventToAPI(events.MaliciousFileDetected),
+			NotifyForSecretExfilDetection:      adoptedNotificationEventToAPI(events.SecretExfiltrationDetected),
 		},
 	}
 
@@ -554,6 +576,10 @@ func (r *GithubRepoNotificationSettingsResource) Read(ctx context.Context, req r
 			"pat_inactive_owner_violation":          types.BoolType,
 			"pat_expiry_reminder":                   types.BoolType,
 			"pat_new_token":                         types.BoolType,
+			"pat_revocation":                        types.BoolType,
+			"pat_abuse_detected":                    types.BoolType,
+			"malicious_file_detected":               types.BoolType,
+			"secret_exfiltration_detected":          types.BoolType,
 		},
 		map[string]attr.Value{
 			"domain_blocked":                        types.BoolValue(utilities.ConvertStringToBool(settings.NotifyWhenDomainBlocked)),
@@ -578,6 +604,10 @@ func (r *GithubRepoNotificationSettingsResource) Read(ctx context.Context, req r
 			"pat_inactive_owner_violation":          types.BoolValue(utilities.ConvertStringToBool(settings.NotifyForPATInactiveOwnerViolation)),
 			"pat_expiry_reminder":                   types.BoolValue(utilities.ConvertStringToBool(settings.NotifyForPATExpiryReminder)),
 			"pat_new_token":                         types.BoolValue(utilities.ConvertStringToBool(settings.NotifyForPATNewToken)),
+			"pat_revocation":                        types.BoolValue(utilities.ConvertStringToBool(settings.NotifyForPATRevocation)),
+			"pat_abuse_detected":                    types.BoolValue(utilities.ConvertStringToBool(settings.NotifyForPATAbuseDetection)),
+			"malicious_file_detected":               types.BoolValue(utilities.ConvertStringToBool(settings.NotifyForMaliciousFileDetection)),
+			"secret_exfiltration_detected":          types.BoolValue(utilities.ConvertStringToBool(settings.NotifyForSecretExfilDetection)),
 		},
 	)
 	state.NotificationEvents = eventsObj
@@ -651,6 +681,10 @@ func (r *GithubRepoNotificationSettingsResource) Update(ctx context.Context, req
 			NotifyForPATInactiveOwnerViolation: utilities.ConvertBoolToString(events.PATInactiveOwnerViolation.ValueBool()),
 			NotifyForPATExpiryReminder:         utilities.ConvertBoolToString(events.PATExpiryReminder.ValueBool()),
 			NotifyForPATNewToken:               utilities.ConvertBoolToString(events.PATNewToken.ValueBool()),
+			NotifyForPATRevocation:             adoptedNotificationEventToAPI(events.PATRevocation),
+			NotifyForPATAbuseDetection:         adoptedNotificationEventToAPI(events.PATAbuseDetected),
+			NotifyForMaliciousFileDetection:    adoptedNotificationEventToAPI(events.MaliciousFileDetected),
+			NotifyForSecretExfilDetection:      adoptedNotificationEventToAPI(events.SecretExfiltrationDetected),
 		},
 	}
 
@@ -749,7 +783,8 @@ func (r *GithubRepoNotificationSettingsResource) resolveComputedState(
 ) {
 	needThreatIntel := plan.ThreatIntel.IsUnknown()
 	needProfiles := profilesNeedReadBack(ctx, plan.NotificationProfiles, orgProfileAttrTypes)
-	if !needThreatIntel && !needProfiles {
+	needEvents := adoptedNotificationEventsNeedReadBack(plan.NotificationEvents)
+	if !needThreatIntel && !needProfiles && !needEvents {
 		return
 	}
 
@@ -765,6 +800,80 @@ func (r *GithubRepoNotificationSettingsResource) resolveComputedState(
 	if needProfiles {
 		plan.NotificationProfiles = orgProfilesFromAPI(settings.NotificationProfiles, diags)
 	}
+	if needEvents {
+		plan.NotificationEvents = adoptNotificationEvents(ctx, plan.NotificationEvents, settings, diags)
+	}
+}
+
+// adoptedNotificationEvents maps each notification_events toggle that adopts
+// the organization's stored value when omitted to the API field it reads.
+//
+// These toggles were added after the console could already set them, and
+// secret exfiltration is switched on for every new installation, so a false
+// default would turn them off on the first apply after an upgrade. Omitting one
+// instead leaves the stored value alone: nothing is sent for it and the value
+// is read back into state. The toggles added before them keep their false
+// default.
+var adoptedNotificationEvents = map[string]func(*stepsecurityapi.NotificationSettings) string{
+	"pat_revocation":               func(s *stepsecurityapi.NotificationSettings) string { return s.NotifyForPATRevocation },
+	"pat_abuse_detected":           func(s *stepsecurityapi.NotificationSettings) string { return s.NotifyForPATAbuseDetection },
+	"malicious_file_detected":      func(s *stepsecurityapi.NotificationSettings) string { return s.NotifyForMaliciousFileDetection },
+	"secret_exfiltration_detected": func(s *stepsecurityapi.NotificationSettings) string { return s.NotifyForSecretExfilDetection },
+}
+
+// adoptedNotificationEventAttribute is a notification_events toggle that keeps
+// the organization's current value when omitted from configuration.
+func adoptedNotificationEventAttribute(description string) schema.BoolAttribute {
+	return schema.BoolAttribute{
+		Optional: true,
+		Computed: true,
+		Description: description + " Omit to keep the organization's current setting, as configured in the " +
+			"console; removing it from configuration likewise leaves the setting as it is. Set it to false to turn it off.",
+		// Without this, an omitted toggle plans as unknown on every run instead
+		// of keeping the value adopted from the API.
+		PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+	}
+}
+
+// adoptedNotificationEventToAPI is the value sent for an adopted toggle: empty
+// while it is unknown, which the API treats as "leave the stored value alone".
+func adoptedNotificationEventToAPI(v types.Bool) string {
+	if v.IsUnknown() || v.IsNull() {
+		return ""
+	}
+	return utilities.ConvertBoolToString(v.ValueBool())
+}
+
+// adoptedNotificationEventsNeedReadBack reports whether any adopted toggle is
+// still unknown after a write, which happens when it is omitted on create.
+func adoptedNotificationEventsNeedReadBack(events types.Object) bool {
+	if events.IsNull() || events.IsUnknown() {
+		return false
+	}
+	attrs := events.Attributes()
+	for name := range adoptedNotificationEvents {
+		if v, ok := attrs[name]; ok && v.IsUnknown() {
+			return true
+		}
+	}
+	return false
+}
+
+// adoptNotificationEvents fills every unknown adopted toggle in events from the
+// stored settings and leaves every other value as planned.
+func adoptNotificationEvents(ctx context.Context, events types.Object, settings *stepsecurityapi.NotificationSettings, diags *diag.Diagnostics) types.Object {
+	attrs := make(map[string]attr.Value, len(events.Attributes()))
+	for name, value := range events.Attributes() {
+		attrs[name] = value
+	}
+	for name, field := range adoptedNotificationEvents {
+		if v, ok := attrs[name]; ok && v.IsUnknown() {
+			attrs[name] = types.BoolValue(utilities.ConvertStringToBool(field(settings)))
+		}
+	}
+	obj, objDiags := types.ObjectValue(events.AttributeTypes(ctx), attrs)
+	diags.Append(objDiags...)
+	return obj
 }
 
 // githubThreatIntelObject builds the threat_intel object from a stored level.
@@ -839,12 +948,15 @@ func (m githubEquivalentStateForDefaultModifier) PlanModifyString(_ context.Cont
 	}
 }
 
-// notificationEventsPATToggles are the notification_events attributes added
-// in schema versions 1 (the PAT governance toggles) and 2 (the new-token
-// alert). States written by earlier releases lack them, and a plan would
-// otherwise add each one as false; the backend treats an absent toggle as
-// off, so false is the faithful value.
-var notificationEventsPATToggles = []string{
+// notificationEventsAddedToggles are the notification_events attributes added
+// after the first release: in schema versions 1 (the PAT governance toggles),
+// 2 (the new-token alert) and 3 (the revocation digest, token abuse,
+// malicious file and secret exfiltration toggles). States written by earlier
+// releases lack them, and a plan would otherwise add each one as false; the
+// backend treats an absent toggle as off, so false is the faithful value. The
+// version 3 toggles adopt the stored value when omitted, so the refresh that
+// follows the upgrade replaces the backfilled false with what the API holds.
+var notificationEventsAddedToggles = []string{
 	"pat_max_age_violation",
 	"pat_no_expiry_violation",
 	"pat_over_scoped_violation",
@@ -852,24 +964,30 @@ var notificationEventsPATToggles = []string{
 	"pat_inactive_owner_violation",
 	"pat_expiry_reminder",
 	"pat_new_token",
+	"pat_revocation",
+	"pat_abuse_detected",
+	"malicious_file_detected",
+	"secret_exfiltration_detected",
 }
 
-// UpgradeState upgrades states written with schema versions 0 and 1; both
-// only need the missing toggles backfilled.
+// UpgradeState upgrades states written with schema versions 0 to 2; each only
+// needs the missing toggles backfilled.
 func (r *GithubRepoNotificationSettingsResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
 	return map[int64]resource.StateUpgrader{
-		0: {StateUpgrader: upgradeGithubOrgNotificationSettingsStateV0},
-		1: {StateUpgrader: upgradeGithubOrgNotificationSettingsStateV0},
+		0: {StateUpgrader: upgradeGithubOrgNotificationSettingsStateBackfill},
+		1: {StateUpgrader: upgradeGithubOrgNotificationSettingsStateBackfill},
+		2: {StateUpgrader: upgradeGithubOrgNotificationSettingsStateBackfill},
 	}
 }
 
-// upgradeGithubOrgNotificationSettingsStateV0 adds the PAT toggles to a
-// version 0 state and leaves every other value untouched.
-func upgradeGithubOrgNotificationSettingsStateV0(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+// upgradeGithubOrgNotificationSettingsStateBackfill adds the missing toggles to a
+// state written by an earlier schema version and leaves every other value
+// untouched.
+func upgradeGithubOrgNotificationSettingsStateBackfill(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
 	if req.RawState == nil || len(req.RawState.JSON) == 0 {
 		return
 	}
-	upgraded, err := backfillNotificationEventsPATToggles(req.RawState.JSON)
+	upgraded, err := backfillNotificationEventsAddedToggles(req.RawState.JSON)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to Upgrade Notification Settings State", err.Error())
 		return
@@ -888,10 +1006,10 @@ func upgradeGithubOrgNotificationSettingsStateV0(ctx context.Context, req resour
 	resp.DynamicValue = &dynamic
 }
 
-// backfillNotificationEventsPATToggles returns the state JSON with every
-// missing or null PAT toggle set to false inside notification_events. A state
+// backfillNotificationEventsAddedToggles returns the state JSON with every
+// missing or null added toggle set to false inside notification_events. A state
 // without notification_events is returned unchanged.
-func backfillNotificationEventsPATToggles(raw []byte) ([]byte, error) {
+func backfillNotificationEventsAddedToggles(raw []byte) ([]byte, error) {
 	var state map[string]any
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return nil, fmt.Errorf("failed to decode the prior state: %w", err)
@@ -900,7 +1018,7 @@ func backfillNotificationEventsPATToggles(raw []byte) ([]byte, error) {
 	if !ok {
 		return raw, nil
 	}
-	for _, name := range notificationEventsPATToggles {
+	for _, name := range notificationEventsAddedToggles {
 		if value, present := events[name]; !present || value == nil {
 			events[name] = false
 		}

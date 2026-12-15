@@ -46,6 +46,10 @@ resource "stepsecurity_github_org_notification_settings" "test-organization" {
     pat_unused_violation         = true
     pat_inactive_owner_violation = true
     pat_expiry_reminder          = true
+    pat_revocation               = true # digest of tokens revoked by policy
+    pat_abuse_detected           = true
+    malicious_file_detected      = true
+    secret_exfiltration_detected = true
   }
   # Threat Intel notifications for compromised components found in this
   # organization's pull requests and workflows. Omit the block to leave the
@@ -89,7 +93,7 @@ resource "stepsecurity_github_org_notification_settings" "test-organization" {
       name               = "Secrets and supply chain"
       type               = "email"
       target             = "supply-chain@step-security.com"
-      events             = ["secrets_detected", "artifacts_secrets_detected"]
+      events             = ["secrets_detected", "artifacts_secrets_detected", "malicious_file_detected"]
       threat_intel_level = "version" # off (default) | all | name | version
     },
   ]

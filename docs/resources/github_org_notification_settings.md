@@ -60,6 +60,10 @@ resource "stepsecurity_github_org_notification_settings" "test-organization" {
     pat_unused_violation         = true
     pat_inactive_owner_violation = true
     pat_expiry_reminder          = true
+    pat_revocation               = true # digest of tokens revoked by policy
+    pat_abuse_detected           = true
+    malicious_file_detected      = true
+    secret_exfiltration_detected = true
   }
   # Threat Intel notifications for compromised components found in this
   # organization's pull requests and workflows. Omit the block to leave the
@@ -103,7 +107,7 @@ resource "stepsecurity_github_org_notification_settings" "test-organization" {
       name               = "Secrets and supply chain"
       type               = "email"
       target             = "supply-chain@step-security.com"
-      events             = ["secrets_detected", "artifacts_secrets_detected"]
+      events             = ["secrets_detected", "artifacts_secrets_detected", "malicious_file_detected"]
       threat_intel_level = "version" # off (default) | all | name | version
     },
   ]
@@ -163,18 +167,22 @@ Optional:
 - `harden_runner_config_changes_detected` (Boolean) Notify when harden runner config changes are detected
 - `https_detections` (Boolean) Notify when anomalous HTTPS outbound call is discovered
 - `imposter_commits_detected` (Boolean) Notify when imposter commits are detected
+- `malicious_file_detected` (Boolean) Notify by email, Slack and Teams when a malicious file is detected in a repository. Omit to keep the organization's current setting, as configured in the console; removing it from configuration likewise leaves the setting as it is. Set it to false to turn it off.
 - `new_endpoint_discovered` (Boolean) Notify when anomalous outbound call is discovered
 - `non_compliant_artifact_detected` (Boolean) Notify when non-compliant artifacts are detected
 - `optional_check_failures` (Boolean) Notify when optional PR checks fail
+- `pat_abuse_detected` (Boolean) Notify when abuse of a personal access token is detected, such as use from a new geography, a volume anomaly or use after a violation. Omit to keep the organization's current setting, as configured in the console; removing it from configuration likewise leaves the setting as it is. Set it to false to turn it off.
 - `pat_expiry_reminder` (Boolean) Notify with pre-expiry reminders for personal access tokens that are about to expire
 - `pat_inactive_owner_violation` (Boolean) Notify when a personal access token belongs to an owner who is no longer an active organization member
 - `pat_max_age_violation` (Boolean) Notify when a personal access token violates the PAT governance max-age control
 - `pat_new_token` (Boolean) Notify when a new personal access token appears in the organization, for the token classes switched on in the PAT governance policy's notify_on_new_token setting
 - `pat_no_expiry_violation` (Boolean) Notify when a personal access token violates the PAT governance no-expiration control
 - `pat_over_scoped_violation` (Boolean) Notify when a personal access token violates the PAT governance over-scoped control
+- `pat_revocation` (Boolean) Send a digest when StepSecurity revokes personal access tokens by policy. Token users themselves are emailed according to the PAT governance policy. Omit to keep the organization's current setting, as configured in the console; removing it from configuration likewise leaves the setting as it is. Set it to false to turn it off.
 - `pat_unused_violation` (Boolean) Notify when a personal access token violates the PAT governance unused-token control
 - `required_check_failures` (Boolean) Notify when required PR checks fail
 - `run_blocked_by_policy` (Boolean) Notify when a run policy is blocked
+- `secret_exfiltration_detected` (Boolean) Notify when a secret exfiltration attempt is detected. Omit to keep the organization's current setting, as configured in the console; removing it from configuration likewise leaves the setting as it is. Set it to false to turn it off.
 - `secrets_detected` (Boolean) Notify when secrets are detected in the build log
 - `suspicious_network_call_detected` (Boolean) Notify when suspicious network calls are detected
 - `suspicious_process_events_detected` (Boolean) Notify when suspicious process events are detected
@@ -191,7 +199,7 @@ Required:
 
 Optional:
 
-- `events` (Set of String) Events this profile receives: `domain_blocked`, `new_endpoint_discovered`, `https_detections`, `suspicious_network_call_detected`, `suspicious_process_events_detected`, `secret_exfiltration_detected`, `secrets_detected`, `artifacts_secrets_detected`, `run_blocked_by_policy`, `baseline_check_failures`, `required_check_failures`, `optional_check_failures`, `non_compliant_artifact_detected`, and the PAT governance events `pat_max_age_violation`, `pat_no_expiry_violation`, `pat_over_scoped_violation`, `pat_unused_violation`, `pat_inactive_owner_violation`, `pat_expiry_reminder`, `pat_revocation`, `pat_abuse_detected` and `pat_new_token`. Names match `notification_events` where an event is in both. `file_overwrite` and `imposter_commits_detected` are not available on profiles.
+- `events` (Set of String) Events this profile receives: `domain_blocked`, `new_endpoint_discovered`, `https_detections`, `suspicious_network_call_detected`, `suspicious_process_events_detected`, `secret_exfiltration_detected`, `secrets_detected`, `artifacts_secrets_detected`, `run_blocked_by_policy`, `baseline_check_failures`, `required_check_failures`, `optional_check_failures`, `non_compliant_artifact_detected`, `malicious_file_detected`, and the PAT governance events `pat_max_age_violation`, `pat_no_expiry_violation`, `pat_over_scoped_violation`, `pat_unused_violation`, `pat_inactive_owner_violation`, `pat_expiry_reminder`, `pat_revocation`, `pat_abuse_detected` and `pat_new_token`. Names match `notification_events` where an event is in both. `file_overwrite` and `imposter_commits_detected` are not available on profiles.
 - `threat_intel_level` (String) Threat Intel notifications for this profile: `off` (default), `all`, `name` or `version`, with the same meaning as the resource's `threat_intel.level`.
 
 Read-Only:

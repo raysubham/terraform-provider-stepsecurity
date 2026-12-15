@@ -38,7 +38,7 @@ type Client interface {
 	GetSubscriptionStatus(ctx context.Context, owner, repo string) (*SubscriptionStatus, error)
 
 	// GitHub Policy Store
-	CreateGitHubPolicyStorePolicy(ctx context.Context, policy *GitHubPolicyStorePolicy) error
+	CreateGitHubPolicyStorePolicy(ctx context.Context, policy *GitHubPolicyStorePolicy) ([]string, error)
 	GetGitHubPolicyStorePolicy(ctx context.Context, owner string, policyName string) (*GitHubPolicyStorePolicy, error)
 	DeleteGitHubPolicyStorePolicy(ctx context.Context, owner string, policyName string) error
 	AttachGitHubPolicyStorePolicy(ctx context.Context, owner string, policyName string, request *GitHubPolicyAttachRequest) error

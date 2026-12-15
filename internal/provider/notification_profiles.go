@@ -75,6 +75,7 @@ var orgProfileEvents = []orgProfileEvent{
 	{"required_check_failures", "notifyForRequiredCheckFailures"},
 	{"optional_check_failures", "notifyForOptionalCheckFailures"},
 	{"non_compliant_artifact_detected", "notifyForNonCompliantArtifacts"},
+	{"malicious_file_detected", "notifyForMaliciousFileDetection"},
 	{"pat_max_age_violation", "notifyForPATMaxAgeViolation"},
 	{"pat_no_expiry_violation", "notifyForPATNoExpiryViolation"},
 	{"pat_over_scoped_violation", "notifyForPATOverScopedViolation"},
@@ -202,7 +203,7 @@ func orgProfilesSchemaAttribute() schema.ListNestedAttribute {
 			"`suspicious_network_call_detected`, `suspicious_process_events_detected`, "+
 			"`secret_exfiltration_detected`, `secrets_detected`, `artifacts_secrets_detected`, "+
 			"`run_blocked_by_policy`, `baseline_check_failures`, `required_check_failures`, "+
-			"`optional_check_failures`, `non_compliant_artifact_detected`, and the PAT governance events "+
+			"`optional_check_failures`, `non_compliant_artifact_detected`, `malicious_file_detected`, and the PAT governance events "+
 			"`pat_max_age_violation`, `pat_no_expiry_violation`, `pat_over_scoped_violation`, "+
 			"`pat_unused_violation`, `pat_inactive_owner_violation`, `pat_expiry_reminder`, `pat_revocation`, "+
 			"`pat_abuse_detected` and `pat_new_token`. Names match `notification_events` where an event is in both. "+
