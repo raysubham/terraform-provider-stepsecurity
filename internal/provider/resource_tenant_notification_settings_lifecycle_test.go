@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -233,6 +235,147 @@ resource "stepsecurity_tenant_notification_settings" "test" {
 			),
 		},
 	)
+}
+
+func tenantConfidenceLevelsFixture(tenantLevels, profileLevels string) string {
+	tenant, profile := "", ""
+	if tenantLevels != "" {
+		tenant = "\n    suspicious_files_confidence_levels = " + tenantLevels
+	}
+	if profileLevels != "" {
+		profile = "\n      suspicious_files_confidence_levels = " + profileLevels
+	}
+	return fmt.Sprintf(`
+resource "stepsecurity_tenant_notification_settings" "test" {
+  notification_channels = {
+    email = "security@example.com"
+  }
+
+  threat_intel = {
+    enabled = false
+  }
+
+  developer_mdm = {
+    suspicious_files = true%s
+  }
+
+  notification_profiles = [
+    {
+      name                 = "Devices"
+      type                 = "email"
+      target               = "devices@example.com"
+      developer_mdm_events = ["suspicious_files"]%s
+    },
+  ]
+}
+`, tenant, profile)
+}
+
+// checkStoredConfidenceLevels compares the suspicious_files levels the API
+// holds, on the tenant and on its only profile, with the expected levels in
+// any order. nil expects no levels.
+func checkStoredConfidenceLevels(backend *fakeTenantNotificationsBackend, wantTenant, wantProfile []string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+
+		type options struct {
+			SuspiciousFiles struct {
+				ConfidenceLevels []string `json:"confidence_levels"`
+			} `json:"suspicious_files"`
+		}
+		var tenant, profile options
+		if err := json.Unmarshal(backend.stored.DeveloperMDM, &tenant); err != nil {
+			return fmt.Errorf("unparseable developer_mdm options: %w", err)
+		}
+		if len(backend.stored.NotificationChannels) != 1 {
+			return fmt.Errorf("API holds %d profiles, want 1", len(backend.stored.NotificationChannels))
+		}
+		raw, _ := json.Marshal(backend.stored.NotificationChannels[0]["developer_mdm_notification_options"])
+		if err := json.Unmarshal(raw, &profile); err != nil {
+			return fmt.Errorf("unparseable profile developer_mdm options: %w", err)
+		}
+
+		for _, c := range []struct {
+			where     string
+			got, want []string
+		}{
+			{"tenant", tenant.SuspiciousFiles.ConfidenceLevels, wantTenant},
+			{"profile", profile.SuspiciousFiles.ConfidenceLevels, wantProfile},
+		} {
+			got, want := slices.Sorted(slices.Values(c.got)), slices.Sorted(slices.Values(c.want))
+			if !slices.Equal(got, want) {
+				return fmt.Errorf("API %s confidence levels = %v, want %v", c.where, c.got, c.want)
+			}
+		}
+		return nil
+	}
+}
+
+// TestAccTenantNotificationSettingsConfidenceLevels sets, changes and removes
+// the suspicious file confidence levels on the tenant and on a profile. The
+// harness's empty-plan check after each step covers the read path.
+func TestAccTenantNotificationSettingsConfidenceLevels(t *testing.T) {
+	backend := &fakeTenantNotificationsBackend{}
+
+	testAccTenantNotificationSettings(t, backend,
+		resource.TestStep{
+			Config: tenantConfidenceLevelsFixture(`["high"]`, `["high", "medium"]`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.suspicious_files_confidence_levels.#", "1"),
+				resource.TestCheckTypeSetElemAttr(tenantProfilesResource, "developer_mdm.suspicious_files_confidence_levels.*", "high"),
+				resource.TestCheckResourceAttr(tenantProfilesResource, "notification_profiles.0.suspicious_files_confidence_levels.#", "2"),
+				resource.TestCheckTypeSetElemAttr(tenantProfilesResource, "notification_profiles.0.suspicious_files_confidence_levels.*", "medium"),
+				checkStoredConfidenceLevels(backend, []string{"high"}, []string{"high", "medium"}),
+			),
+		},
+		resource.TestStep{
+			Config: tenantConfidenceLevelsFixture(`["medium", "low"]`, `["low"]`),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.suspicious_files_confidence_levels.#", "2"),
+				resource.TestCheckResourceAttr(tenantProfilesResource, "notification_profiles.0.suspicious_files_confidence_levels.#", "1"),
+				checkStoredConfidenceLevels(backend, []string{"medium", "low"}, []string{"low"}),
+			),
+		},
+		resource.TestStep{
+			Config: tenantConfidenceLevelsFixture("", ""),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckNoResourceAttr(tenantProfilesResource, "developer_mdm.suspicious_files_confidence_levels.#"),
+				resource.TestCheckNoResourceAttr(tenantProfilesResource, "notification_profiles.0.suspicious_files_confidence_levels.#"),
+				resource.TestCheckResourceAttr(tenantProfilesResource, "developer_mdm.suspicious_files", "true"),
+				checkStoredConfidenceLevels(backend, nil, nil),
+			),
+		},
+	)
+}
+
+// TestAccTenantNotificationSettingsConfidenceLevelsValidation fails at plan,
+// before anything is written, for a level the API rejects and for an empty
+// set, which would read back as not set and never settle.
+func TestAccTenantNotificationSettingsConfidenceLevelsValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config string
+		error  string
+	}{
+		{"unknown_tenant_level", tenantConfidenceLevelsFixture(`["critical"]`, ""), `value must\s+be\s+one\s+of`},
+		{"unknown_profile_level", tenantConfidenceLevelsFixture("", `["High"]`), `value must\s+be\s+one\s+of`},
+		{"empty_tenant_set", tenantConfidenceLevelsFixture(`[]`, ""), `at\s+least\s+1`},
+		{"empty_profile_set", tenantConfidenceLevelsFixture("", `[]`), `at\s+least\s+1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeTenantNotificationsBackend{}
+
+			testAccTenantNotificationSettings(t, backend, resource.TestStep{
+				Config:      tc.config,
+				ExpectError: regexp.MustCompile(tc.error),
+			})
+
+			if backend.writes != 0 {
+				t.Errorf("an invalid configuration was written %d time(s)", backend.writes)
+			}
+		})
+	}
 }
 
 // TestAccTenantNotificationSettingsDisabledLevelIsStable pins the one attribute
