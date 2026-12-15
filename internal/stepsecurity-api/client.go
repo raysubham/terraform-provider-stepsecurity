@@ -133,13 +133,25 @@ func (e *APIError) Error() string {
 
 // Message returns the human-readable part of the response body: the body itself when it
 // is a JSON string, or the "error" / "message" field of a JSON object, followed by the
-// "used_by" names when the API lists them. Any other body is returned trimmed.
+// "used_by" names when the API lists them. Any other body is returned trimmed, and so is
+// an object with more fields than these: they carry detail the message alone leaves out,
+// such as which endpoints the API found invalid.
 func (e *APIError) Message() string {
 	body := strings.TrimSpace(e.Body)
 
 	var text string
 	if err := json.Unmarshal([]byte(body), &text); err == nil {
 		return text
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		return body
+	}
+	for name := range fields {
+		if name != "error" && name != "message" && name != "used_by" {
+			return body
+		}
 	}
 
 	var object struct {

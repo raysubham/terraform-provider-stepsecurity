@@ -108,13 +108,6 @@ func (r *githubPolicyStoreResource) Schema(_ context.Context, _ resource.SchemaR
 			"base_policies": schema.SetAttribute{
 				ElementType: types.StringType,
 				Optional:    true,
-				Computed:    true,
-				Default: setdefault.StaticValue(
-					types.SetValueMust(
-						types.StringType,
-						[]attr.Value{},
-					),
-				),
 				Validators: []validator.Set{
 					setvalidator.SizeAtMost(maxBasePolicies),
 					setvalidator.ValueStringsAre(
@@ -123,14 +116,17 @@ func (r *githubPolicyStoreResource) Schema(_ context.Context, _ resource.SchemaR
 				},
 				Description: "Names of other policies of the same owner whose endpoints are added to this policy. " +
 					"At most 3. A base policy must be of the same list type as this policy (an allow list or a deny list), " +
-					"and bases go one level deep: a base policy cannot have base policies itself, and a policy that is used as a base cannot be given any. " +
+					"so a policy that uses a deny-list base must set `denied_endpoints` itself: without it `allowed_endpoints` takes its default and the policy is an allow list. " +
+					"Bases go one level deep: a base policy cannot have base policies itself, and a policy that is used as a base cannot be given any. " +
 					"A policy that is used as a base cannot be deleted or switched between an allow list and a deny list. " +
 					"Reference the base as `stepsecurity_github_policy_store.<name>.policy_name` rather than typing its name, " +
 					"so that Terraform creates the base before the policies that use it and, on destroy, deletes it after them. " +
 					"To remove a base policy, use two applies: first remove the references to it and apply, then remove the base policy and apply. " +
 					"Removing both in one apply fails, because Terraform deletes the base first and the API refuses to delete a base that is in use. " +
 					"Do not set `create_before_destroy` on this resource: a replace would then delete the policy it has just saved. " +
-					"Terraform manages the whole set: leaving this attribute out, or setting it to `[]`, removes every base policy from the policy.",
+					"While this attribute is left out, Terraform does not read or change the policy's base policies, so ones set outside Terraform (for example in the console) are kept. " +
+					"Once it is set, Terraform manages the whole set: setting it to `[]`, or removing the attribute again, removes every base policy from the policy. " +
+					"An imported policy that has base policies is managed from the import on.",
 			},
 			"disable_telemetry": schema.BoolAttribute{
 				Optional:    true,
@@ -315,9 +311,21 @@ func validateBasePolicyNames(model githubPolicyStoreModel, resp *resource.Valida
 	}
 }
 
+// storedBasePolicies is the set of base policies the API returned for policy: an empty
+// set, never null, when it has none.
+func storedBasePolicies(policy *stepsecurityapi.GitHubPolicyStorePolicy) types.Set {
+	names := make([]attr.Value, 0, len(policy.BasePolicies))
+	for _, name := range policy.BasePolicies {
+		names = append(names, types.StringValue(name))
+	}
+	return types.SetValueMust(types.StringType, names)
+}
+
 // addBasePoliciesNotStoredError reports a save after which the API holds a different set
-// of base policies than the one that was sent. An API from before base policies ignores
-// the field and answers the save with success. It returns whether it added the error.
+// of base policies than the one that was sent. planned is null when the save did not
+// send base_policies, and then there is nothing to report. An API from before base
+// policies ignores the field and answers the save with success. It returns whether it
+// added the error.
 func addBasePoliciesNotStoredError(planned, stored types.Set, diags *diag.Diagnostics, note string) bool {
 	if planned.IsNull() || planned.IsUnknown() || planned.Equal(stored) {
 		return false
@@ -440,7 +448,7 @@ func (r *githubPolicyStoreResource) ImportState(ctx context.Context, req resourc
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("policy_name"), policyName)...)
 
 	// Read the rest of the state. An imported policy's secure_registry block
-	// is managed from then on.
+	// and base policies are managed from then on.
 	readResp := &resource.ReadResponse{State: resp.State}
 	r.read(ctx, resp.State, readResp, true)
 	resp.Diagnostics.Append(readResp.Diagnostics...)
@@ -484,16 +492,19 @@ func (r *githubPolicyStoreResource) Create(ctx context.Context, req resource.Cre
 		return
 	}
 
-	// update the state
-	plannedBasePolicies := plan.BasePolicies
+	// update the state. base_policies stays as planned: null when the config leaves it
+	// out, and otherwise the set that was sent, which the check below compares with the
+	// one the API holds.
 	r.updateGitHubPolicyStorePolicyState(policy, &plan, !plan.SecureRegistry.IsNull())
 
 	// Terraform marks a resource as tainted when its create returns an error together
 	// with state, and would then delete and recreate the policy on the next apply. So when
 	// the base policies were not stored, no state is written: the policy stays in the API
 	// and the next apply saves it again (the save is an upsert) without deleting anything.
-	if addBasePoliciesNotStoredError(plannedBasePolicies, plan.BasePolicies, &resp.Diagnostics,
-		" The policy was saved without them and is not recorded in the Terraform state; the next apply saves it again.") {
+	if addBasePoliciesNotStoredError(plan.BasePolicies, storedBasePolicies(policy), &resp.Diagnostics,
+		" The policy was saved without them and exists in StepSecurity, but it is not recorded in the Terraform state. "+
+			"The next apply saves it again. If you remove this resource from the configuration instead, "+
+			"delete the policy in StepSecurity yourself, because Terraform does not track it.") {
 		return
 	}
 
@@ -512,7 +523,8 @@ func (r *githubPolicyStoreResource) Read(ctx context.Context, req resource.ReadR
 
 // read refreshes current into resp. The secure_registry block is refreshed
 // only while Terraform manages it (it is in state) or on import, so a block
-// saved outside Terraform never shows up as a change to remove.
+// saved outside Terraform never shows up as a change to remove. The same goes
+// for base_policies.
 func (r *githubPolicyStoreResource) read(ctx context.Context, current tfsdk.State, resp *resource.ReadResponse, importing bool) {
 	var state githubPolicyStoreModel
 	resp.Diagnostics.Append(current.Get(ctx, &state)...)
@@ -534,6 +546,11 @@ func (r *githubPolicyStoreResource) read(ctx context.Context, current tfsdk.Stat
 	if unmanaged := r.updateGitHubPolicyStorePolicyState(policy, &state, manageSecureRegistry); len(unmanaged) > 0 {
 		summary, detail := unmanagedSecureRegistryWarning(unmanaged)
 		resp.Diagnostics.AddAttributeWarning(path.Root("secure_registry"), summary, detail)
+	}
+	// An import takes over the base policies only when the policy has some, so
+	// importing a policy without them does not ask for base_policies = [] in config.
+	if !state.BasePolicies.IsNull() || (importing && len(policy.BasePolicies) > 0) {
+		state.BasePolicies = storedBasePolicies(policy)
 	}
 	// Set state to fully populated data
 	diags := resp.State.Set(ctx, state)
@@ -574,6 +591,14 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 		// Terraform managed the block and it was removed from config.
 		policy.RemoveSecureRegistry = true
 	}
+	// sentBasePolicies is the set this save sends: the planned one, an empty one when
+	// Terraform managed base_policies and it was removed from config, and null (nothing
+	// is sent) when Terraform does not manage it.
+	sentBasePolicies := plan.BasePolicies
+	if plan.BasePolicies.IsNull() && !state.BasePolicies.IsNull() {
+		sentBasePolicies = types.SetValueMust(types.StringType, []attr.Value{})
+		policy.SetBasePolicies = true
+	}
 	if !r.save(ctx, policy, "Failed to update policy", "updating", &resp.Diagnostics) {
 		return
 	}
@@ -588,12 +613,13 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 		return
 	}
 
-	// base_policies in state is what the API holds, so a change the API did not store
-	// stays pending instead of being recorded as done. Only base_policies is taken from
-	// the read; state is the prior state and is not written.
-	r.updateGitHubPolicyStorePolicyState(saved, &state, false)
-	plannedBasePolicies := plan.BasePolicies
-	plan.BasePolicies = state.BasePolicies
+	// When the API did not store the base policies that were sent, state keeps the value
+	// it had, so the change stays pending instead of being recorded as done.
+	stored := storedBasePolicies(saved)
+	notStored := !sentBasePolicies.IsNull() && !sentBasePolicies.Equal(stored)
+	if notStored {
+		plan.BasePolicies = state.BasePolicies
+	}
 
 	// Set state to fully populated data
 	diags := resp.State.Set(ctx, plan)
@@ -601,7 +627,9 @@ func (r *githubPolicyStoreResource) Update(ctx context.Context, req resource.Upd
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	addBasePoliciesNotStoredError(plannedBasePolicies, plan.BasePolicies, &resp.Diagnostics, "")
+	if notStored {
+		addBasePoliciesNotStoredError(sentBasePolicies, stored, &resp.Diagnostics, "")
+	}
 
 }
 
@@ -682,16 +710,7 @@ func (r *githubPolicyStoreResource) updateGitHubPolicyStorePolicyState(policy *s
 		types.StringType,
 		deniedEndpoints,
 	)
-	// A response without base_policies means the policy has none: an empty set, never
-	// null, to match the planned default.
-	basePolicies := make([]attr.Value, 0, len(policy.BasePolicies))
-	for _, name := range policy.BasePolicies {
-		basePolicies = append(basePolicies, types.StringValue(name))
-	}
-	state.BasePolicies = types.SetValueMust(
-		types.StringType,
-		basePolicies,
-	)
+	// base_policies is left as it is: the callers copy it only while Terraform manages it.
 	state.EgressPolicy = types.StringValue(policy.EgressPolicy)
 	state.DisableTelemetry = types.BoolValue(policy.DisableTelemetry)
 	state.DisableSudo = types.BoolValue(policy.DisableSudo)
@@ -742,9 +761,9 @@ func (r *githubPolicyStoreResource) getGitHubPolicyStorePolicy(ctx context.Conte
 		deniedEndpoints = append(deniedEndpoints, ep.(types.String).ValueString())
 	}
 
-	// Always a non-nil slice: the API removes the stored base policies only when it is
-	// sent [], and leaves them as they are when the field is missing. A set has no order,
-	// so the names are sorted to send the same request on every apply.
+	// base_policies is sent only when the config sets it, so base policies set outside
+	// Terraform are kept while it is left out. A set has no order, so the names are
+	// sorted to send the same request on every apply.
 	basePolicies := []string{}
 	for _, name := range plan.BasePolicies.Elements() {
 		basePolicies = append(basePolicies, name.(types.String).ValueString())
@@ -784,5 +803,6 @@ func (r *githubPolicyStoreResource) getGitHubPolicyStorePolicy(ctx context.Conte
 		DisableFileMonitoring: plan.DisableFileMonitoring.ValueBool(),
 		Lockdown:              lockdownConfig,
 		BasePolicies:          basePolicies,
+		SetBasePolicies:       !plan.BasePolicies.IsNull(),
 	}
 }

@@ -125,19 +125,22 @@ func TestGetGitHubPolicyStorePolicySecureRegistry(t *testing.T) {
 }
 
 // The backend leaves the stored base policies untouched when base_policies is absent or
-// null and removes them when it is []. The provider owns the field, so every save has to
-// carry it, and "no bases" has to go out as [].
-func TestCreateGitHubPolicyStorePolicy_AlwaysSendsBasePolicies(t *testing.T) {
+// null and removes them when it is []. So a save that sets them has to send "no bases"
+// as [], and a save that does not set them has to leave the field out.
+func TestCreateGitHubPolicyStorePolicy_BasePolicies(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
 		name         string
+		set          bool
 		basePolicies []string
-		expected     string
+		expected     string // "" when the field must be absent
 	}{
-		{name: "with_bases", basePolicies: []string{"base-a", "base-b"}, expected: `["base-a","base-b"]`},
-		{name: "nil_bases", basePolicies: nil, expected: `[]`},
-		{name: "empty_bases", basePolicies: []string{}, expected: `[]`},
+		{name: "with_bases", set: true, basePolicies: []string{"base-a", "base-b"}, expected: `["base-a","base-b"]`},
+		{name: "nil_bases", set: true, basePolicies: nil, expected: `[]`},
+		{name: "empty_bases", set: true, basePolicies: []string{}, expected: `[]`},
+		{name: "not_set", set: false, basePolicies: nil},
+		{name: "not_set_ignores_names", set: false, basePolicies: []string{"base-a"}},
 	}
 
 	for _, tc := range testCases {
@@ -162,10 +165,15 @@ func TestCreateGitHubPolicyStorePolicy_AlwaysSendsBasePolicies(t *testing.T) {
 				EgressPolicy:     "block",
 				AllowedEndpoints: []string{"github.com:443"},
 				BasePolicies:     tc.basePolicies,
+				SetBasePolicies:  tc.set,
 			})
 			require.NoError(t, err)
 
 			raw, present := sent["base_policies"]
+			if tc.expected == "" {
+				assert.False(t, present, "base_policies must be left out, got %s", raw)
+				return
+			}
 			require.True(t, present, "base_policies must be in the request body")
 			assert.JSONEq(t, tc.expected, string(raw))
 		})
@@ -281,6 +289,13 @@ func TestAPIError_Message(t *testing.T) {
 		{name: "object_with_error", body: `{"error":"nope"}`, expected: "nope"},
 		{name: "object_with_message", body: `{"message":"conflict: cluster already attached"}`, expected: "conflict: cluster already attached"},
 		{name: "object_without_known_key", body: `{"detail":"x"}`, expected: `{"detail":"x"}`},
+		{
+			// The message alone would hide which endpoint is invalid, so the whole body is kept.
+			name:     "object_with_more_fields",
+			body:     `{"error":"Invalid endpoints. No policy changes were saved.","invalid_endpoints":[{"field":"allowed_endpoints","index":1,"value":"registry.npmjs.org","reason":"missing port"}]}`,
+			expected: `{"error":"Invalid endpoints. No policy changes were saved.","invalid_endpoints":[{"field":"allowed_endpoints","index":1,"value":"registry.npmjs.org","reason":"missing port"}]}`,
+		},
+		{name: "object_with_error_and_used_by", body: `{"error":"in use","used_by":["a"]}`, expected: `in use (used by: "a")`},
 		{name: "plain_text", body: "error: unable to save policy\n", expected: "error: unable to save policy"},
 		{name: "empty", body: "", expected: ""},
 	}

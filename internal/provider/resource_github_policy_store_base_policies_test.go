@@ -77,13 +77,14 @@ func TestGithubPolicyStoreResource_BasePoliciesSchema(t *testing.T) {
 	require.True(t, ok, "base_policies should be a set, got %T", attribute)
 	assert.Equal(t, types.StringType, setAttribute.ElementType)
 	assert.True(t, setAttribute.IsOptional())
-	// Computed with an empty default: unset and [] both plan as [], so they never differ.
-	assert.True(t, setAttribute.IsComputed())
-	require.NotNil(t, setAttribute.Default)
+	// Not computed and no default: left out of the config it stays null, which is how the
+	// resource tells "Terraform does not manage the base policies" from "there are none".
+	assert.False(t, setAttribute.IsComputed())
+	assert.Nil(t, setAttribute.Default)
 }
 
-// The API clears base policies only for [], so "no bases" must reach the client as an
-// empty, non-nil slice.
+// A set in the config is sent, [] included, because the API clears base policies only
+// for []. A config without the attribute sends nothing, so the API keeps what it has.
 func TestGithubPolicyStoreResource_BasePoliciesToAPI(t *testing.T) {
 	t.Parallel()
 
@@ -91,10 +92,11 @@ func TestGithubPolicyStoreResource_BasePoliciesToAPI(t *testing.T) {
 		name         string
 		basePolicies types.Set
 		expected     []string
+		expectedSet  bool
 	}{
-		{name: "sorted_names", basePolicies: basePolicySet("base-b", "base-a"), expected: []string{"base-a", "base-b"}},
-		{name: "empty_set", basePolicies: basePolicySet(), expected: []string{}},
-		{name: "null_set", basePolicies: types.SetNull(types.StringType), expected: []string{}},
+		{name: "sorted_names", basePolicies: basePolicySet("base-b", "base-a"), expected: []string{"base-a", "base-b"}, expectedSet: true},
+		{name: "empty_set", basePolicies: basePolicySet(), expected: []string{}, expectedSet: true},
+		{name: "null_set", basePolicies: types.SetNull(types.StringType), expected: []string{}, expectedSet: false},
 	}
 
 	for _, tc := range testCases {
@@ -104,15 +106,15 @@ func TestGithubPolicyStoreResource_BasePoliciesToAPI(t *testing.T) {
 			r := &githubPolicyStoreResource{}
 			policy := r.getGitHubPolicyStorePolicy(context.Background(), policyStoreModelWithBases(types.StringValue("app"), tc.basePolicies))
 
-			require.NotNil(t, policy.BasePolicies)
 			assert.Equal(t, tc.expected, policy.BasePolicies)
+			assert.Equal(t, tc.expectedSet, policy.SetBasePolicies)
 		})
 	}
 }
 
-// A response without base_policies means the policy has none. State holds an empty set
-// for that, never null, so it matches the planned default.
-func TestGithubPolicyStoreResource_BasePoliciesToState(t *testing.T) {
+// A response without base_policies means the policy has none: an empty set, never null,
+// so a managed policy without bases matches base_policies = [] in the config.
+func TestGithubPolicyStoreResource_StoredBasePolicies(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
@@ -129,17 +131,21 @@ func TestGithubPolicyStoreResource_BasePoliciesToState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := &githubPolicyStoreResource{}
-			var state githubPolicyStoreModel
-			r.updateGitHubPolicyStorePolicyState(&stepsecurityapi.GitHubPolicyStorePolicy{
+			policy := &stepsecurityapi.GitHubPolicyStorePolicy{
 				Owner:        "test-org",
 				PolicyName:   "app",
 				EgressPolicy: "block",
 				BasePolicies: tc.basePolicies,
-			}, &state, false)
+			}
+			stored := storedBasePolicies(policy)
+			assert.False(t, stored.IsNull(), "the stored set must not be null")
+			assert.True(t, tc.expected.Equal(stored), "expected %s, got %s", tc.expected, stored)
 
-			assert.False(t, state.BasePolicies.IsNull(), "base_policies must not be null in state")
-			assert.True(t, tc.expected.Equal(state.BasePolicies), "expected %s, got %s", tc.expected, state.BasePolicies)
+			// Copying a policy into state leaves base_policies alone: the callers set it
+			// only while Terraform manages it.
+			var state githubPolicyStoreModel
+			(&githubPolicyStoreResource{}).updateGitHubPolicyStorePolicyState(policy, &state, false)
+			assert.True(t, state.BasePolicies.IsNull(), "base_policies must stay null, got %s", state.BasePolicies)
 		})
 	}
 }
@@ -268,6 +274,12 @@ func TestGithubPolicyStoreResource_APIRejectionIsReadable(t *testing.T) {
 		StatusCode: 500,
 		Body:       `"error saving policy"`,
 	})
+	// The API's answer to an endpoint it cannot parse: the message does not say which
+	// endpoint, the invalid_endpoints list does.
+	endpointsRejected := fmt.Errorf("failed to create config: %w", &stepsecurityapi.APIError{
+		StatusCode: 400,
+		Body:       `{"error":"Invalid endpoints. No policy changes were saved.","invalid_endpoints":[{"field":"allowed_endpoints","index":1,"value":"registry.npmjs.org","reason":"missing port"}]}`,
+	})
 
 	ctx := context.Background()
 	policySchema := policyStoreSchema(t)
@@ -320,6 +332,20 @@ func TestGithubPolicyStoreResource_APIRejectionIsReadable(t *testing.T) {
 				return resp.Diagnostics
 			},
 			expected: `Failed to delete policy: The StepSecurity API rejected the request (HTTP 409): policy "app" is used as a base policy and cannot be deleted (used by: "team-a", "team-b"). Remove it from base_policies of the listed policies first, in a separate apply.`,
+			absent:   "body:",
+		},
+		{
+			// A refusal with more fields than the message keeps them, so the user
+			// still sees which endpoint is wrong.
+			name:     "invalid_endpoints_keep_their_detail",
+			mockCall: "CreateGitHubPolicyStorePolicy",
+			mockErr:  endpointsRejected,
+			run: func(r *githubPolicyStoreResource) diag.Diagnostics {
+				resp := &resource.CreateResponse{State: tfsdk.State{Schema: policySchema}}
+				r.Create(ctx, resource.CreateRequest{Plan: plan}, resp)
+				return resp.Diagnostics
+			},
+			expected: `"value":"registry.npmjs.org","reason":"missing port"`,
 			absent:   "body:",
 		},
 		{

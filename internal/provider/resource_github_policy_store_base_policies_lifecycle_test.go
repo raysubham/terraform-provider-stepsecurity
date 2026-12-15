@@ -266,6 +266,23 @@ func (b *fakeBasePolicyBackend) checkSentBases(name, expected string) resource.T
 	}
 }
 
+// checkBasesNotSent passes when the last save of the policy left base_policies out, which
+// is what makes the API keep the base policies it holds.
+func (b *fakeBasePolicyBackend) checkBasesNotSent(name string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		saves := b.saves[name]
+		if len(saves) == 0 {
+			return fmt.Errorf("policy %q was never saved", name)
+		}
+		if raw, ok := saves[len(saves)-1]["base_policies"]; ok {
+			return fmt.Errorf("last save of %q sent base_policies %s, expected the field to be left out", name, raw)
+		}
+		return nil
+	}
+}
+
 func (b *fakeBasePolicyBackend) checkStoredBases(name string, expected ...string) resource.TestCheckFunc {
 	return func(*terraform.State) error {
 		stored, ok := b.bases(name)
@@ -309,6 +326,12 @@ func testAccPolicyStore(t *testing.T, backend *fakeBasePolicyBackend, steps ...r
 // policyStoreFixture renders one allow-list policy. basePolicies is the right-hand side of
 // base_policies, or "" to leave the attribute out.
 func policyStoreFixture(label, policyName, basePolicies string) string {
+	return policyStoreFixtureWithEndpoint(label, policyName, "github.com:443", basePolicies)
+}
+
+// policyStoreFixtureWithEndpoint is policyStoreFixture with the one allowed endpoint
+// given, for a test that needs an update that has nothing to do with base policies.
+func policyStoreFixtureWithEndpoint(label, policyName, endpoint, basePolicies string) string {
 	attribute := ""
 	if basePolicies != "" {
 		attribute = "\n  base_policies     = " + basePolicies
@@ -318,9 +341,9 @@ resource "stepsecurity_github_policy_store" %q {
   owner             = "step-terraform-tests"
   policy_name       = %q
   egress_policy     = "block"
-  allowed_endpoints = ["github.com:443"]%s
+  allowed_endpoints = [%q]%s
 }
-`, label, policyName, attribute)
+`, label, policyName, endpoint, attribute)
 }
 
 // terraformErrorPattern matches text in Terraform's error output, which wraps long lines.
@@ -344,39 +367,96 @@ const (
 	policyStoreBaseB      = "stepsecurity_github_policy_store.base_b.policy_name"
 )
 
-// TestAccPolicyStoreNoBasePolicies: a policy without bases, written either way, sends []
-// and plans clean afterwards.
+// TestAccPolicyStoreNoBasePolicies: a policy without bases plans clean either way. With
+// the attribute left out nothing is sent and state has no base_policies; with [] the
+// empty list is sent.
 func TestAccPolicyStoreNoBasePolicies(t *testing.T) {
-	testCases := map[string]string{
-		"attribute_omitted": "",
-		"empty_list":        "[]",
-	}
+	t.Run("attribute_omitted", func(t *testing.T) {
+		backend := newFakeBasePolicyBackend()
+		config := policyStoreFixture("app", "app", "")
+		testAccPolicyStore(t, backend,
+			resource.TestStep{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(policyStoreAppAddress, "base_policies.#"),
+					backend.checkBasesNotSent("app"),
+				),
+			},
+			resource.TestStep{Config: config, ConfigPlanChecks: expectEmptyPlan()},
+		)
+	})
 
-	for name, basePolicies := range testCases {
-		t.Run(name, func(t *testing.T) {
-			backend := newFakeBasePolicyBackend()
-			config := policyStoreFixture("app", "app", basePolicies)
-			testAccPolicyStore(t, backend,
-				resource.TestStep{
-					Config: config,
-					Check: resource.ComposeAggregateTestCheckFunc(
-						resource.TestCheckResourceAttr(policyStoreAppAddress, "base_policies.#", "0"),
-						backend.checkSentBases("app", "[]"),
-					),
-				},
-				resource.TestStep{Config: config, ConfigPlanChecks: expectEmptyPlan()},
-			)
-		})
-	}
+	t.Run("empty_list", func(t *testing.T) {
+		backend := newFakeBasePolicyBackend()
+		config := policyStoreFixture("app", "app", "[]")
+		testAccPolicyStore(t, backend,
+			resource.TestStep{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(policyStoreAppAddress, "base_policies.#", "0"),
+					backend.checkSentBases("app", "[]"),
+				),
+			},
+			resource.TestStep{Config: config, ConfigPlanChecks: expectEmptyPlan()},
+		)
+	})
 }
 
-// TestAccPolicyStoreOmittedAndEmptyAreTheSame: moving between leaving the attribute out
-// and writing [] is not a change.
-func TestAccPolicyStoreOmittedAndEmptyAreTheSame(t *testing.T) {
-	testAccPolicyStore(t, newFakeBasePolicyBackend(),
-		resource.TestStep{Config: policyStoreFixture("app", "app", "")},
-		resource.TestStep{Config: policyStoreFixture("app", "app", "[]"), ConfigPlanChecks: expectEmptyPlan()},
-		resource.TestStep{Config: policyStoreFixture("app", "app", ""), ConfigPlanChecks: expectEmptyPlan()},
+// TestAccPolicyStoreUnmanagedBasePoliciesAreKept: while the config leaves base_policies
+// out, base policies set outside Terraform are not shown as a change and survive an
+// update of the policy. Writing [] takes them over and removes them.
+func TestAccPolicyStoreUnmanagedBasePoliciesAreKept(t *testing.T) {
+	backend := newFakeBasePolicyBackend()
+	base := policyStoreFixture("base_a", "base-a", "")
+	unmanaged := base + policyStoreFixture("app", "app", "")
+
+	testAccPolicyStore(t, backend,
+		resource.TestStep{Config: unmanaged},
+		// A base is added outside Terraform: not a change.
+		resource.TestStep{
+			PreConfig:        func() { backend.setBases("app", "base-a") },
+			Config:           unmanaged,
+			ConfigPlanChecks: expectEmptyPlan(),
+		},
+		// An update of something else leaves the base in place.
+		resource.TestStep{
+			Config:           base + policyStoreFixtureWithEndpoint("app", "app", "api.github.com:443", ""),
+			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckNoResourceAttr(policyStoreAppAddress, "base_policies.#"),
+				backend.checkBasesNotSent("app"),
+				backend.checkStoredBases("app", "base-a"),
+			),
+		},
+		// [] in the config removes it.
+		resource.TestStep{
+			Config:           base + policyStoreFixtureWithEndpoint("app", "app", "api.github.com:443", "[]"),
+			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				backend.checkSentBases("app", "[]"),
+				backend.checkStoredBases("app"),
+			),
+		},
+	)
+}
+
+// TestAccPolicyStoreCreateOverExistingKeepsBasePolicies: a config without base_policies
+// that creates a resource for a policy which already exists keeps that policy's bases.
+func TestAccPolicyStoreCreateOverExistingKeepsBasePolicies(t *testing.T) {
+	backend := newFakeBasePolicyBackend()
+	backend.put(fakeStoredPolicy{Owner: "step-terraform-tests", PolicyName: "base-a", EgressPolicy: "block", AllowedEndpoints: []string{"github.com:443"}})
+	backend.put(fakeStoredPolicy{Owner: "step-terraform-tests", PolicyName: "app", EgressPolicy: "block", AllowedEndpoints: []string{"github.com:443"}, BasePolicies: []string{"base-a"}})
+	config := policyStoreFixture("app", "app", "")
+
+	testAccPolicyStore(t, backend,
+		resource.TestStep{
+			Config: config,
+			Check: resource.ComposeAggregateTestCheckFunc(
+				backend.checkBasesNotSent("app"),
+				backend.checkStoredBases("app", "base-a"),
+			),
+		},
+		resource.TestStep{Config: config, ConfigPlanChecks: expectEmptyPlan()},
 	)
 }
 
@@ -402,7 +482,7 @@ func TestAccPolicyStoreBasePoliciesLifecycle(t *testing.T) {
 				resource.TestCheckTypeSetElemAttr(policyStoreAppAddress, "base_policies.*", "base-a"),
 				backend.checkSentBases("app", `["base-a"]`),
 				backend.checkStoredBases("app", "base-a"),
-				backend.checkSentBases("base-a", "[]"),
+				backend.checkBasesNotSent("base-a"),
 			),
 		},
 		resource.TestStep{Config: oneBase, ConfigPlanChecks: expectEmptyPlan()},
@@ -428,12 +508,13 @@ func TestAccPolicyStoreBasePoliciesLifecycle(t *testing.T) {
 			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
 			Check:            backend.checkStoredBases("app", "base-b"),
 		},
-		// Removing the attribute from config clears the bases in the backend.
+		// Removing the attribute from a config that had it clears the bases in the backend:
+		// Terraform managed the set, so dropping the line must not leave them behind.
 		resource.TestStep{
 			Config:           noBases,
 			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
 			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckResourceAttr(policyStoreAppAddress, "base_policies.#", "0"),
+				resource.TestCheckNoResourceAttr(policyStoreAppAddress, "base_policies.#"),
 				backend.checkSentBases("app", "[]"),
 				backend.checkStoredBases("app"),
 			),
@@ -473,13 +554,26 @@ func TestAccPolicyStoreBasePoliciesDrift(t *testing.T) {
 			Config:           bases + policyStoreFixture("app", "app", "["+policyStoreBaseA+", "+policyStoreBaseB+"]"),
 			ConfigPlanChecks: expectEmptyPlan(),
 		},
-		// Base added outside Terraform to a policy whose config has none.
+		// Base added outside Terraform to a policy whose config says there are none.
+		resource.TestStep{Config: bases + policyStoreFixture("app", "app", "[]")},
+		resource.TestStep{
+			PreConfig:        func() { backend.setBases("app", "base-b") },
+			Config:           bases + policyStoreFixture("app", "app", "[]"),
+			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
+			Check:            backend.checkStoredBases("app"),
+		},
+		// With the attribute removed from the config the same outside change is not drift.
 		resource.TestStep{Config: withoutBase},
 		resource.TestStep{
 			PreConfig:        func() { backend.setBases("app", "base-b") },
 			Config:           withoutBase,
-			ConfigPlanChecks: expectUpdate(policyStoreAppAddress),
-			Check:            backend.checkStoredBases("app"),
+			ConfigPlanChecks: expectEmptyPlan(),
+			Check:            backend.checkStoredBases("app", "base-b"),
+		},
+		// Clear it again so the destroy can delete base-b.
+		resource.TestStep{
+			PreConfig: func() { backend.setBases("app") },
+			Config:    withoutBase,
 		},
 	)
 }
@@ -501,6 +595,47 @@ func TestAccPolicyStoreDuplicateBasePolicies(t *testing.T) {
 		},
 		resource.TestStep{Config: config, ConfigPlanChecks: expectEmptyPlan()},
 	)
+}
+
+// TestAccPolicyStoreDenyListBase: a deny-list base works for a policy that sets
+// denied_endpoints itself. Without it allowed_endpoints takes its default, which makes the
+// policy an allow list, and the API refuses the base.
+func TestAccPolicyStoreDenyListBase(t *testing.T) {
+	denyPolicy := func(label, policyName, endpoint, basePolicies string) string {
+		attribute := ""
+		if basePolicies != "" {
+			attribute = "\n  base_policies    = " + basePolicies
+		}
+		return fmt.Sprintf(`
+resource "stepsecurity_github_policy_store" %q {
+  owner            = "step-terraform-tests"
+  policy_name      = %q
+  egress_policy    = "block"
+  denied_endpoints = [%q]%s
+}
+`, label, policyName, endpoint, attribute)
+	}
+	base := denyPolicy("base_a", "base-a", "evil.example.com", "")
+
+	t.Run("policy_with_denied_endpoints", func(t *testing.T) {
+		backend := newFakeBasePolicyBackend()
+		config := base + denyPolicy("app", "app", "worse.example.com", "["+policyStoreBaseA+"]")
+		testAccPolicyStore(t, backend,
+			resource.TestStep{Config: config, Check: backend.checkStoredBases("app", "base-a")},
+			resource.TestStep{Config: config, ConfigPlanChecks: expectEmptyPlan()},
+		)
+	})
+
+	t.Run("policy_without_denied_endpoints", func(t *testing.T) {
+		testAccPolicyStore(t, newFakeBasePolicyBackend(),
+			resource.TestStep{Config: base},
+			resource.TestStep{
+				Config:      base + policyStoreFixture("app", "app", "["+policyStoreBaseA+"]"),
+				ExpectError: terraformErrorPattern(`(HTTP 400): base policy "base-a" is a deny list and cannot be used by a policy that is an allow list`),
+			},
+			resource.TestStep{Config: base},
+		)
+	})
 }
 
 // TestAccPolicyStoreRemoveBaseAndReferenceTogether pins what the docs describe: when a
@@ -651,7 +786,7 @@ func TestAccPolicyStoreOldBackendCreateWithBases(t *testing.T) {
 		resource.TestStep{
 			Config: withoutBase,
 			Check: resource.ComposeAggregateTestCheckFunc(
-				resource.TestCheckResourceAttr(policyStoreAppAddress, "base_policies.#", "0"),
+				resource.TestCheckNoResourceAttr(policyStoreAppAddress, "base_policies.#"),
 				noDeleteOfApp,
 			),
 		},
@@ -660,7 +795,7 @@ func TestAccPolicyStoreOldBackendCreateWithBases(t *testing.T) {
 }
 
 // TestAccPolicyStoreOldBackendUpdateAddingBases: the update fails with a clear error and
-// state keeps what the API holds (no bases), so the change stays pending instead of being
+// state keeps what it had (no base_policies), so the change stays pending instead of being
 // recorded as done.
 func TestAccPolicyStoreOldBackendUpdateAddingBases(t *testing.T) {
 	backend := newFakeBasePolicyBackend()
