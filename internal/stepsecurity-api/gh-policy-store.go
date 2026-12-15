@@ -36,6 +36,35 @@ type GitHubPolicyStorePolicy struct {
 	DisableFileMonitoring bool               `json:"disable_file_monitoring"`
 	Lockdown              *LockdownConfig    `json:"lockdown,omitempty"`
 	Attachments           *PolicyAttachments `json:"attachments,omitempty"`
+	// SecureRegistry is the policy's secure_registry block, keyed as the
+	// workflow secure-registry input. GET returns it whole to API-key callers;
+	// nil when the policy has none.
+	SecureRegistry map[string]any `json:"secure_registry,omitempty"`
+	// RemoveSecureRegistry makes a save delete the stored secure_registry
+	// block. A save with neither this nor SecureRegistry leaves the stored
+	// block untouched, because the API keeps a block that is absent from the
+	// request.
+	RemoveSecureRegistry bool `json:"-"`
+}
+
+// policyStoreSaveRequest is the body of a policy save. secure_registry is
+// raw so it can be absent (keep the stored block), null (remove it) or a
+// block (set it).
+type policyStoreSaveRequest struct {
+	Owner                 string          `json:"owner"`
+	PolicyName            string          `json:"policyName"`
+	AllowedEndpoints      []string        `json:"allowed_endpoints"`
+	DeniedEndpoints       []string        `json:"denied_endpoints,omitempty"`
+	EgressPolicy          string          `json:"egress_policy"`
+	DisableTelemetry      bool            `json:"disable_telemetry"`
+	DisableSudo           bool            `json:"disable_sudo"`
+	DisableFileMonitoring bool            `json:"disable_file_monitoring"`
+	Lockdown              *LockdownConfig `json:"lockdown,omitempty"`
+	SecureRegistry        json.RawMessage `json:"secure_registry,omitempty"`
+}
+
+type policyStoreSaveResponse struct {
+	Warnings []string `json:"warnings"`
 }
 
 type LockdownConfig struct {
@@ -43,13 +72,16 @@ type LockdownConfig struct {
 	Detections []string `json:"detections,omitempty"` // List of detections to enable for lockdown (empty = none enabled) "Privileged-Container", "Runner-Worker-Memory-Read", "Reverse-Shell"
 }
 
-func (c *APIClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *GitHubPolicyStorePolicy) error {
+// CreateGitHubPolicyStorePolicy saves the whole policy (the API upserts) and
+// returns the warnings the API reported for its secure_registry block. Warnings
+// never fail a save.
+func (c *APIClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *GitHubPolicyStorePolicy) ([]string, error) {
 	if policy == nil {
-		return fmt.Errorf("empty policy provided")
+		return nil, fmt.Errorf("empty policy provided")
 	}
 
-	// Create policy without attachments for API call
-	policyForCreation := &GitHubPolicyStorePolicy{
+	// Attachments are managed by their own endpoint, so they are never sent.
+	req := policyStoreSaveRequest{
 		Owner:                 policy.Owner,
 		PolicyName:            policy.PolicyName,
 		AllowedEndpoints:      policy.AllowedEndpoints,
@@ -59,15 +91,28 @@ func (c *APIClient) CreateGitHubPolicyStorePolicy(ctx context.Context, policy *G
 		DisableSudo:           policy.DisableSudo,
 		DisableFileMonitoring: policy.DisableFileMonitoring,
 		Lockdown:              policy.Lockdown,
-		// Explicitly omit Attachments for creation
+	}
+	switch {
+	case policy.RemoveSecureRegistry:
+		req.SecureRegistry = json.RawMessage("null")
+	case policy.SecureRegistry != nil:
+		raw, err := json.Marshal(policy.SecureRegistry)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode secure_registry: %w", err)
+		}
+		req.SecureRegistry = raw
 	}
 
 	URI := fmt.Sprintf("%s/v1/github/%s/actions/policies/%s", c.BaseURL, policy.Owner, policy.PolicyName)
-	_, err := c.post(ctx, URI, policyForCreation)
+	body, err := c.post(ctx, URI, req)
 	if err != nil {
-		return fmt.Errorf("failed to create config: %w", err)
+		return nil, fmt.Errorf("failed to create config: %w", err)
 	}
-	return nil
+	var resp policyStoreSaveResponse
+	if len(body) > 0 && json.Unmarshal(body, &resp) == nil {
+		return resp.Warnings, nil
+	}
+	return nil, nil
 }
 
 func (c *APIClient) GetGitHubPolicyStorePolicy(ctx context.Context, owner string, policyName string) (*GitHubPolicyStorePolicy, error) {
