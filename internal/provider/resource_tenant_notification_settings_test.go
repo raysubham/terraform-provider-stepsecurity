@@ -35,11 +35,13 @@ func TestTenantNotificationSettingsResource_Schema(t *testing.T) {
 	// new event type would silently stay unsettable.
 	developerMDM, ok := attrs["developer_mdm"].(resourceschema.SingleNestedAttribute)
 	require.True(t, ok, "developer_mdm should be a single nested attribute")
-	assert.Len(t, developerMDM.Attributes, len(tenantDeveloperMDMEvents))
+	assert.Len(t, developerMDM.Attributes, len(tenantDeveloperMDMEvents)+1)
 	for _, event := range tenantDeveloperMDMEvents {
 		assert.Contains(t, developerMDM.Attributes, event.name)
 		assert.Contains(t, tenantDeveloperMDMAttrTypes, event.name)
 	}
+	assert.Contains(t, developerMDM.Attributes, suspiciousFilesConfidenceLevelsAttr)
+	assert.Contains(t, tenantDeveloperMDMAttrTypes, suspiciousFilesConfidenceLevelsAttr)
 }
 
 func TestTenantNotificationSettings_requestFromModel(t *testing.T) {
@@ -80,6 +82,33 @@ func TestTenantNotificationSettings_requestFromModel(t *testing.T) {
 	assert.False(t, request.DeveloperMDM.NewMCPServers.Enabled)
 	assert.False(t, request.DeveloperMDM.NewAgentSkills.Enabled)
 	assert.False(t, request.DeveloperMDM.ConfigChanges.Enabled)
+	// Not set means every level, which the API reads from an absent list.
+	assert.Nil(t, request.DeveloperMDM.SuspiciousFiles.ConfidenceLevels)
+}
+
+func TestTenantNotificationSettings_requestFromModel_ConfidenceLevels(t *testing.T) {
+	t.Parallel()
+
+	model := &tenantNotificationSettingsModel{
+		NotificationChannels: testTenantChannels(t, tenantNotificationChannelsModel{
+			Email:                   types.StringValue("security@example.com"),
+			SlackWebhookURL:         types.StringValue(""),
+			TeamsWebhookURL:         types.StringValue(""),
+			SlackNotificationMethod: types.StringNull(),
+			SlackChannelID:          types.StringNull(),
+		}),
+		ThreatIntel:  testTenantThreatIntel(false, stepsecurityapi.ThreatIntelLevelVersion),
+		DeveloperMDM: testTenantDeveloperMDMWithLevels([]string{"high", "medium"}, "suspicious_files"),
+	}
+
+	var diags diag.Diagnostics
+	request := requestFromModel(context.Background(), model, &diags)
+	require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags)
+
+	assert.True(t, request.DeveloperMDM.SuspiciousFiles.Enabled)
+	assert.ElementsMatch(t, []string{"high", "medium"}, request.DeveloperMDM.SuspiciousFiles.ConfidenceLevels)
+	// The levels belong to suspicious_files and are sent nowhere else.
+	assert.Nil(t, request.DeveloperMDM.ConfigChanges.ConfidenceLevels)
 }
 
 // TestTenantNotificationSettings_requestFromModel_EveryEventIsWired guards the
@@ -155,6 +184,72 @@ func TestTenantNotificationSettings_modelFromAPI(t *testing.T) {
 	developerMDM := model.DeveloperMDM.Attributes()
 	assert.Equal(t, types.BoolValue(true), developerMDM["config_changes"])
 	assert.Equal(t, types.BoolValue(false), developerMDM["new_ides"])
+	assert.Equal(t, types.SetNull(types.StringType), developerMDM[suspiciousFilesConfidenceLevelsAttr])
+}
+
+// TestTenantNotificationSettings_modelFromAPI_ConfidenceLevels reads the levels
+// as a set, and an empty or absent list as null, so a configuration without
+// the attribute shows no change.
+func TestTenantNotificationSettings_modelFromAPI_ConfidenceLevels(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		levels   []string
+		expected types.Set
+	}{
+		{
+			name:     "absent",
+			levels:   nil,
+			expected: types.SetNull(types.StringType),
+		},
+		{
+			name:     "empty",
+			levels:   []string{},
+			expected: types.SetNull(types.StringType),
+		},
+		{
+			name:   "set",
+			levels: []string{"medium", "high"},
+			expected: types.SetValueMust(types.StringType, []attr.Value{
+				types.StringValue("high"),
+				types.StringValue("medium"),
+			}),
+		},
+	}
+
+	for _, tc := range testCases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			settings := &stepsecurityapi.TenantNotificationSettings{
+				DeveloperMDM: stepsecurityapi.DeveloperMDMNotificationOptions{
+					SuspiciousFiles: stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true, ConfidenceLevels: tc.levels},
+				},
+				NotificationProfiles: &[]stepsecurityapi.TenantNotificationProfile{{
+					ID:   "profile-1",
+					Name: "Devices",
+					Type: "email",
+					DeveloperMDM: stepsecurityapi.DeveloperMDMNotificationOptions{
+						SuspiciousFiles: stepsecurityapi.DeveloperMDMEventSubscription{Enabled: true, ConfidenceLevels: tc.levels},
+					},
+				}},
+			}
+
+			var diags diag.Diagnostics
+			model := modelFromAPI(settings, stepsecurityapi.ThreatIntelLevelVersion, &diags)
+			require.False(t, diags.HasError(), "unexpected diagnostics: %v", diags)
+
+			assert.True(t, tc.expected.Equal(model.DeveloperMDM.Attributes()[suspiciousFilesConfidenceLevelsAttr]))
+
+			profiles := model.NotificationProfiles.Elements()
+			require.Len(t, profiles, 1)
+			profile, ok := profiles[0].(types.Object)
+			require.True(t, ok)
+			assert.True(t, tc.expected.Equal(profile.Attributes()[suspiciousFilesConfidenceLevelsAttr]))
+		})
+	}
 }
 
 // TestTenantNotificationSettings_modelFromAPI_PreservesLevelWhenDisabled covers
@@ -328,16 +423,31 @@ func testTenantThreatIntel(enabled bool, level string) types.Object {
 }
 
 // testTenantDeveloperMDM builds a developer_mdm object with the named events
-// enabled and every other event disabled.
+// enabled, every other event disabled, and no confidence levels.
 func testTenantDeveloperMDM(enabled ...string) types.Object {
+	return testTenantDeveloperMDMWithLevels(nil, enabled...)
+}
+
+// testTenantDeveloperMDMWithLevels is testTenantDeveloperMDM with suspicious
+// file confidence levels; nil levels leave the attribute null.
+func testTenantDeveloperMDMWithLevels(levels []string, enabled ...string) types.Object {
 	enabledSet := make(map[string]bool, len(enabled))
 	for _, name := range enabled {
 		enabledSet[name] = true
 	}
 
-	values := make(map[string]attr.Value, len(tenantDeveloperMDMEvents))
+	values := make(map[string]attr.Value, len(tenantDeveloperMDMEvents)+1)
 	for _, event := range tenantDeveloperMDMEvents {
 		values[event.name] = types.BoolValue(enabledSet[event.name])
+	}
+
+	values[suspiciousFilesConfidenceLevelsAttr] = types.SetNull(types.StringType)
+	if levels != nil {
+		levelValues := make([]attr.Value, len(levels))
+		for i, level := range levels {
+			levelValues[i] = types.StringValue(level)
+		}
+		values[suspiciousFilesConfidenceLevelsAttr] = types.SetValueMust(types.StringType, levelValues)
 	}
 
 	return types.ObjectValueMust(tenantDeveloperMDMAttrTypes, values)

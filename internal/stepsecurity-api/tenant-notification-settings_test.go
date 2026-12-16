@@ -147,7 +147,8 @@ func TestGetTenantNotificationSettings(t *testing.T) {
 		},
 		"developer_mdm_notification_options": {
 			"new_ides": {"enabled": true},
-			"new_mcp_servers": {"enabled": true}
+			"new_mcp_servers": {"enabled": true},
+			"suspicious_files": {"enabled": true, "confidence_levels": ["high", "medium"]}
 		}
 	}`
 
@@ -174,6 +175,7 @@ func TestGetTenantNotificationSettings(t *testing.T) {
 	assert.True(t, settings.DeveloperMDM.NewIDEs.Enabled)
 	assert.True(t, settings.DeveloperMDM.NewMCPServers.Enabled)
 	assert.False(t, settings.DeveloperMDM.ConfigChanges.Enabled)
+	assert.Equal(t, []string{"high", "medium"}, settings.DeveloperMDM.SuspiciousFiles.ConfidenceLevels)
 
 	// The response carries a Slack bot token; the settings type must have no
 	// field to hold it, so it cannot reach Terraform state.
@@ -254,6 +256,11 @@ func TestUpdateTenantNotificationSettings(t *testing.T) {
 	// meant.
 	assert.NotContains(t, requestBody, "slack_notification_method")
 	assert.NotContains(t, requestBody, "slack_channel_id")
+
+	// No levels means every level, which the API reads from an absent list.
+	developerMDM, ok := requestBody["developer_mdm_notification_options"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, map[string]any{"enabled": true}, developerMDM["suspicious_files"])
 }
 
 func TestDeleteTenantNotificationSettings(t *testing.T) {

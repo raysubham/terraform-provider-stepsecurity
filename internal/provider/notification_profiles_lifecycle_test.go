@@ -327,6 +327,7 @@ var apiProfileEvents = map[string]bool{
 	"notifyForRequiredCheckFailures":     true,
 	"notifyForOptionalCheckFailures":     true,
 	"notifyForNonCompliantArtifacts":     true,
+	"notifyForMaliciousFileDetection":    true,
 	"notifyForPATMaxAgeViolation":        true,
 	"notifyForPATNoExpiryViolation":      true,
 	"notifyForPATOverScopedViolation":    true,
@@ -429,6 +430,55 @@ func TestAccGithubOrgNotificationProfilesPATRevocation(t *testing.T) {
 		Check: resource.ComposeAggregateTestCheckFunc(
 			resource.TestCheckResourceAttr(orgProfilesResource, "notification_profiles.0.events.#", "1"),
 			resource.TestCheckTypeSetElemAttr(orgProfilesResource, "notification_profiles.0.events.*", "pat_revocation"),
+		),
+	})
+}
+
+// TestAccGithubOrgNotificationProfilesMaliciousFile configures
+// malicious_file_detected on a profile, then adopts a console profile that has
+// it, checking both read back as the configurable name.
+func TestAccGithubOrgNotificationProfilesMaliciousFile(t *testing.T) {
+	backend := newFakeGithubNotificationSettingsBackend(nil)
+
+	testAccGithubOrgNotificationSettings(t, backend, resource.TestStep{
+		Config: githubOrgNotificationProfilesFixture(`[
+    {
+      name   = "Malware"
+      type   = "email"
+      target = "malware@example.com"
+      events = ["malicious_file_detected"]
+    },
+  ]`),
+		Check: resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckTypeSetElemAttr(orgProfilesResource, "notification_profiles.0.events.*", "malicious_file_detected"),
+			func(*terraform.State) error {
+				profiles := backend.storedProfiles()
+				if len(profiles) != 1 || strings.Join(profileEvents(profiles[0]), ",") != "notifyForMaliciousFileDetection" {
+					return fmt.Errorf("API profiles = %v, want notifyForMaliciousFileDetection", profiles)
+				}
+				return nil
+			},
+		),
+	})
+
+	consoleBackend := newFakeGithubNotificationSettingsBackend(map[string]any{
+		"notificationChannels": []any{
+			map[string]any{
+				"id":                  "console-malware",
+				"name":                "Malware",
+				"type":                "email",
+				"target":              "malware@example.com",
+				"events":              []any{"notifyForMaliciousFileDetection"},
+				"orgThreatIntelLevel": "off",
+			},
+		},
+	})
+
+	testAccGithubOrgNotificationSettings(t, consoleBackend, resource.TestStep{
+		Config: githubOrgNotificationProfilesFixture(""),
+		Check: resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckResourceAttr(orgProfilesResource, "notification_profiles.0.events.#", "1"),
+			resource.TestCheckTypeSetElemAttr(orgProfilesResource, "notification_profiles.0.events.*", "malicious_file_detected"),
 		),
 	})
 }
