@@ -204,7 +204,7 @@ func TestGithubPolicyStoreResource_Schema(t *testing.T) {
 
 	// Test required attributes
 	expectedAttrs := []string{
-		"id", "owner", "policy_name", "egress_policy", "allowed_endpoints", "denied_endpoints",
+		"id", "owner", "policy_name", "egress_policy", "allowed_endpoints", "denied_endpoints", "base_policies",
 		"disable_telemetry", "disable_sudo", "disable_file_monitoring",
 	}
 	for _, attr := range expectedAttrs {
@@ -458,6 +458,7 @@ func TestGithubPolicyStoreResource_ValidateConfig(t *testing.T) {
 				EgressPolicy:          types.StringValue("block"),
 				AllowedEndpoints:      tc.allowedEndpoints,
 				DeniedEndpoints:       tc.deniedEndpoints,
+				BasePolicies:          types.SetNull(types.StringType),
 				DisableTelemetry:      types.BoolValue(false),
 				DisableSudo:           types.BoolValue(false),
 				DisableFileMonitoring: types.BoolValue(false),
@@ -467,6 +468,7 @@ func TestGithubPolicyStoreResource_ValidateConfig(t *testing.T) {
 					"runner_worker_memory_read": types.BoolType,
 					"reverse_shell":             types.BoolType,
 				}),
+				SecureRegistry: types.ObjectNull(policySecureRegistryAttrTypes()),
 			}
 
 			plan := tfsdk.Plan{Schema: schemaResp.Schema}
@@ -566,6 +568,7 @@ func TestSuppressAllowedEndpointsDefaultWhenDeniedSetModifier_PlanModifyList(t *
 				EgressPolicy:          types.StringValue("audit"),
 				AllowedEndpoints:      tc.allowedEndpoints,
 				DeniedEndpoints:       tc.deniedEndpoints,
+				BasePolicies:          types.SetNull(types.StringType),
 				DisableTelemetry:      types.BoolValue(false),
 				DisableSudo:           types.BoolValue(false),
 				DisableFileMonitoring: types.BoolValue(false),
@@ -575,6 +578,7 @@ func TestSuppressAllowedEndpointsDefaultWhenDeniedSetModifier_PlanModifyList(t *
 					"runner_worker_memory_read": types.BoolType,
 					"reverse_shell":             types.BoolType,
 				}),
+				SecureRegistry: types.ObjectNull(policySecureRegistryAttrTypes()),
 			}
 
 			plan := tfsdk.Plan{Schema: schemaResp.Schema}
@@ -828,7 +832,7 @@ func TestGithubPolicyStoreResource_UpdateState(t *testing.T) {
 			r := &githubPolicyStoreResource{}
 			var state githubPolicyStoreModel
 
-			r.updateGitHubPolicyStorePolicyState(tc.policy, &state)
+			r.updateGitHubPolicyStorePolicyState(tc.policy, &state, false)
 
 			// Verify basic fields
 			if state.ID.ValueString() != tc.expected.ID.ValueString() {

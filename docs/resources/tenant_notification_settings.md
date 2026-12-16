@@ -60,6 +60,10 @@ resource "stepsecurity_tenant_notification_settings" "this" {
     device_inactive      = true
     new_agent_hooks      = true
     agent_config_changes = true
+
+    # Only high and medium confidence detections notify. Omit to notify on
+    # every level.
+    suspicious_files_confidence_levels = ["high", "medium"]
   }
 
   # Additional destinations, each receiving only its own events, on top of
@@ -94,8 +98,9 @@ resource "stepsecurity_tenant_notification_settings" "dev_machine_guard_only" {
   }
 
   developer_mdm = {
-    suspicious_files = true
-    config_changes   = true
+    suspicious_files                   = true
+    suspicious_files_confidence_levels = ["high"]
+    config_changes                     = true
   }
 }
 
@@ -157,6 +162,7 @@ Optional:
 - `new_ides` (Boolean) Notify when Dev Machine Guard discovers a new IDE on the device fleet.
 - `new_mcp_servers` (Boolean) Notify when Dev Machine Guard discovers a new MCP server on the device fleet.
 - `suspicious_files` (Boolean) Notify when Dev Machine Guard detects a suspicious file on the device fleet.
+- `suspicious_files_confidence_levels` (Set of String) Detection confidence levels that send a suspicious file notification: `high`, `medium`, `low`. Not set means every level. Ignored when suspicious file notifications are off.
 
 
 <a id="nestedatt--notification_channels"></a>
@@ -195,6 +201,7 @@ Required:
 Optional:
 
 - `developer_mdm_events` (Set of String) Dev Machine Guard events this profile receives, named as in `developer_mdm`.
+- `suspicious_files_confidence_levels` (Set of String) Detection confidence levels that send a suspicious file notification: `high`, `medium`, `low`. Not set means every level. Ignored when suspicious file notifications are off.
 - `threat_intel_level` (String) Threat Intel notifications for this profile: `off` (default), `all`, `name` or `version`, with the same meaning as the resource's `threat_intel.level`.
 
 Read-Only:

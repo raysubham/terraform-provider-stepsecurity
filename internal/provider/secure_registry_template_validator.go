@@ -54,9 +54,22 @@ func validateMessageTemplate(tmpl string, maxLen int, allowed []string) error {
 	return nil
 }
 
+// validateASCIITemplate rejects characters outside printable ASCII. The NuGet block
+// message travels in a response header that .NET decodes as Latin-1, so the backend
+// refuses anything else.
+func validateASCIITemplate(tmpl string) error {
+	for _, r := range tmpl {
+		if r > 0x7e {
+			return fmt.Errorf("must use plain ASCII characters; NuGet clients cannot display %q", r)
+		}
+	}
+	return nil
+}
+
 type messageTemplateValidator struct {
-	maxLen  int
-	allowed []string
+	maxLen    int
+	allowed   []string
+	asciiOnly bool
 }
 
 // messageTemplate returns a string validator for a Secure Registry message template.
@@ -64,8 +77,17 @@ func messageTemplate(maxLen int, allowed []string) validator.String {
 	return messageTemplateValidator{maxLen: maxLen, allowed: allowed}
 }
 
+// asciiMessageTemplate is messageTemplate that also requires plain ASCII (NuGet).
+func asciiMessageTemplate(maxLen int, allowed []string) validator.String {
+	return messageTemplateValidator{maxLen: maxLen, allowed: allowed, asciiOnly: true}
+}
+
 func (v messageTemplateValidator) Description(_ context.Context) string {
-	return fmt.Sprintf("at most %d characters, one line of printable text, placeholders limited to: %s", v.maxLen, strings.Join(v.allowed, ", "))
+	text := "one line of printable text"
+	if v.asciiOnly {
+		text = "one line of printable ASCII text"
+	}
+	return fmt.Sprintf("at most %d characters, %s, placeholders limited to: %s", v.maxLen, text, strings.Join(v.allowed, ", "))
 }
 
 func (v messageTemplateValidator) MarkdownDescription(ctx context.Context) string {
@@ -76,7 +98,11 @@ func (v messageTemplateValidator) ValidateString(_ context.Context, req validato
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	if err := validateMessageTemplate(req.ConfigValue.ValueString(), v.maxLen, v.allowed); err != nil {
+	err := validateMessageTemplate(req.ConfigValue.ValueString(), v.maxLen, v.allowed)
+	if err == nil && v.asciiOnly {
+		err = validateASCIITemplate(req.ConfigValue.ValueString())
+	}
+	if err != nil {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid message template", fmt.Sprintf("%s %s", req.Path, err))
 	}
 }
